@@ -1,7 +1,7 @@
 """Transaction entry and query application workflows."""
 
 from datetime import UTC, date, datetime
-from decimal import Decimal
+from decimal import ROUND_FLOOR, Decimal
 from uuid import NAMESPACE_URL, uuid5
 
 from domain import (
@@ -57,6 +57,7 @@ def _record(
         settlement_date=transaction.settlement_date,
         quantity=transaction.quantity,
         price=transaction.price,
+        gross_amount=transaction.settled_gross_amount,
         fees=transaction.fees,
         taxes=transaction.taxes,
         currency=transaction.currency.value,
@@ -151,6 +152,13 @@ class AddTransactionUseCase:
             "settlement_date": command.settlement_date or command.trade_date,
             "quantity": command.quantity,
             "price": command.price,
+            "gross_amount": (
+                (command.quantity * command.price).to_integral_value(
+                    rounding=ROUND_FLOOR
+                )
+                if market is Market.TWSE and currency is Currency.TWD
+                else None
+            ),
             "fees": command.fees,
             "taxes": command.taxes,
             "currency": currency,

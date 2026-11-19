@@ -115,7 +115,7 @@ class MarginFinancingService:
         else:
             existing_quantity = position.financed_quantity
             existing_principal = position.principal
-        gross = transaction.quantity * transaction.price
+        gross = transaction.settled_gross_amount
         if financed_principal is not None:
             if financed_principal <= 0 or financed_principal > gross:
                 raise MarginFinancingError(
@@ -212,7 +212,7 @@ class MarginFinancingService:
             }
         )
         return MarginFinancingSaleResult(
-            transaction.quantity * transaction.price,
+            transaction.settled_gross_amount,
             principal_repayment,
             updated_quantity,
             updated_liability,

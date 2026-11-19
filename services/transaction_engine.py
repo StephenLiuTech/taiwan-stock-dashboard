@@ -188,7 +188,7 @@ class TransactionEngine:
             )
             state = states.setdefault(key, _PositionState())
             if transaction.transaction_type is TransactionType.BUY:
-                purchase_cost = transaction.quantity * transaction.price
+                purchase_cost = transaction.settled_gross_amount
                 state.quantity += transaction.quantity
                 state.cost_basis += purchase_cost
                 state.average_cost = state.cost_basis / state.quantity
@@ -227,9 +227,7 @@ class TransactionEngine:
                     f"Matched cost exceeds available basis for {transaction.id}"
                 )
             net_proceeds = (
-                transaction.quantity * transaction.price
-                - transaction.fees
-                - transaction.taxes
+                transaction.settled_gross_amount - transaction.fees - transaction.taxes
             )
             total_sell_fees += transaction.fees
             total_taxes += transaction.taxes
@@ -244,7 +242,7 @@ class TransactionEngine:
                     transaction.quantity,
                     allocated_cost / transaction.quantity,
                     allocated_cost,
-                    transaction.quantity * transaction.price,
+                    transaction.settled_gross_amount,
                     transaction.fees,
                     transaction.taxes,
                     net_proceeds,

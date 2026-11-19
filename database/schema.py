@@ -2,7 +2,7 @@
 
 import sqlite3
 
-SCHEMA_VERSION = 16
+SCHEMA_VERSION = 17
 
 # Audited SELL recorded after the legacy 2027 cash/margin opening. Earlier
 # positions are split by explicit legacy-migration openings instead of by
@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS transactions (
     id TEXT PRIMARY KEY, symbol TEXT NOT NULL, market TEXT NOT NULL,
     transaction_type TEXT NOT NULL, trade_date TEXT NOT NULL,
     settlement_date TEXT NOT NULL, quantity TEXT NOT NULL, price TEXT NOT NULL,
+    gross_amount TEXT,
     fees TEXT NOT NULL, taxes TEXT NOT NULL, currency TEXT NOT NULL,
     financing_type TEXT CHECK (financing_type IS NULL OR financing_type = 'margin'),
     broker_order TEXT, notes TEXT,
@@ -245,6 +246,7 @@ def initialize_schema(connection: sqlite3.Connection) -> None:
     connection.executescript(INITIAL_SCHEMA)
     _migrate_margin_financing_schema(connection)
     _migrate_multi_symbol_margin_schema(connection)
+    _migrate_transaction_gross_amount(connection)
     for version in range(1, SCHEMA_VERSION + 1):
         connection.execute(
             """INSERT OR IGNORE INTO schema_version(version, applied_at)
@@ -459,6 +461,13 @@ def _migrate_multi_symbol_margin_schema(connection: sqlite3.Connection) -> None:
             ),
         ],
     )
+
+
+def _migrate_transaction_gross_amount(connection: sqlite3.Connection) -> None:
+    """Add an optional broker-settled gross without rewriting legacy trades."""
+    columns = {row[1] for row in connection.execute("PRAGMA table_info(transactions)")}
+    if "gross_amount" not in columns:
+        connection.execute("ALTER TABLE transactions ADD COLUMN gross_amount TEXT")
 
 
 def _migrate_multi_currency_schema(connection: sqlite3.Connection) -> None:

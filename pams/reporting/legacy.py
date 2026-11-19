@@ -402,6 +402,7 @@ def format_holding_detail(result: HoldingsQueryResult) -> str:
 
 def format_transaction_record(record: TransactionRecord) -> str:
     """Render confirmation for one recorded transaction."""
+    gross = record.gross_amount or record.quantity * record.price
     lines = [
         "PAMS Transaction Added" if record.applied else "PAMS Transaction Dry Run",
         f"ID: {record.id}",
@@ -411,6 +412,7 @@ def format_transaction_record(record: TransactionRecord) -> str:
         f"Trade date: {record.trade_date}",
         f"Quantity: {record.quantity}",
         f"Price: {record.price}",
+        f"Gross amount: NT${gross:,.0f}",
     ]
     if record.broker_order is not None:
         lines.append(f"Broker order: {record.broker_order}")
@@ -455,6 +457,8 @@ def format_transaction_record(record: TransactionRecord) -> str:
                 f"Principal event ID: {record.principal_event_id}",
             ]
         )
+    elif record.transaction_type == "buy":
+        lines.append(f"Total cash outlay: NT${gross + record.fees + record.taxes:,.0f}")
     return "\n".join(lines)
 
 

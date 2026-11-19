@@ -80,12 +80,22 @@ class Transaction(SymbolModel):
     settlement_date: date
     quantity: NonNegativeDecimal
     price: NonNegativeDecimal
+    gross_amount: NonNegativeDecimal | None = None
     fees: NonNegativeDecimal = Decimal("0")
     taxes: NonNegativeDecimal = Decimal("0")
     currency: Currency
     financing_type: FinancingType | None = None
     broker_order: str | None = Field(default=None, min_length=1, max_length=64)
     notes: str | None = None
+
+    @property
+    def settled_gross_amount(self) -> Decimal:
+        """Return broker gross when present, otherwise preserve legacy arithmetic."""
+        return (
+            self.gross_amount
+            if self.gross_amount is not None
+            else self.quantity * self.price
+        )
 
     @field_validator("broker_order")
     @classmethod

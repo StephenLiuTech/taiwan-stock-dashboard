@@ -175,7 +175,9 @@ def test_schema_9_to_10_adds_only_corporate_actions() -> None:
     assert any("CREATE TABLE IF NOT EXISTS corporate_actions" in item for item in sql)
     assert any("ix_corporate_actions_symbol_date" in item for item in sql)
     assert not any(
-        "ALTER TABLE transactions" in item and "broker_order" not in item
+        "ALTER TABLE transactions" in item
+        and "broker_order" not in item
+        and "gross_amount" not in item
         for item in sql
     )
     assert any(parameters == (10,) for _, parameters in connection.statements)
@@ -193,7 +195,9 @@ def test_schema_10_to_11_adds_only_liability_principal_ledger() -> None:
     )
     assert any("ix_liability_principal_events_replay" in item for item in sql)
     assert not any(
-        "ALTER TABLE transactions" in item and "broker_order" not in item
+        "ALTER TABLE transactions" in item
+        and "broker_order" not in item
+        and "gross_amount" not in item
         for item in sql
     )
     assert any("ALTER TABLE annual_pnl_snapshots" in item for item in sql)
@@ -225,7 +229,9 @@ def test_schema_12_to_13_adds_only_broker_provenance() -> None:
     )
     assert any("ix_broker_import_domain_entity" in item for item in sql)
     assert not any(
-        "ALTER TABLE transactions" in item and "broker_order" not in item
+        "ALTER TABLE transactions" in item
+        and "broker_order" not in item
+        and "gross_amount" not in item
         for item in sql
     )
     assert not any("annual_pnl_snapshots" in item for item in sql)
@@ -258,7 +264,7 @@ def test_schema_13_to_14_adds_only_stock_net_equity_history() -> None:
 
 
 def test_newer_postgresql_schema_is_rejected_without_commit() -> None:
-    connection = PostgreSQLConnectionStub(17)
+    connection = PostgreSQLConnectionStub(18)
 
     with pytest.raises(RuntimeError, match="newer than supported"):
         initialize_postgresql_schema(connection)  # type: ignore[arg-type]
@@ -330,6 +336,20 @@ def test_schema_15_to_16_adds_multi_symbol_margin_tracking() -> None:
         if statement.startswith("INSERT INTO transaction_cost_pool_openings VALUES")
     ]
     assert len(opening_inserts) == 3
+    assert connection.commits == 1
+
+
+def test_schema_16_to_17_adds_nullable_transaction_gross() -> None:
+    connection = PostgreSQLConnectionStub(16)
+
+    initialize_postgresql_schema(connection)  # type: ignore[arg-type]
+
+    assert any(
+        statement
+        == "ALTER TABLE transactions ADD COLUMN IF NOT EXISTS gross_amount TEXT"
+        for statement, _ in connection.statements
+    )
+    assert any(parameters == (17,) for _, parameters in connection.statements)
     assert connection.commits == 1
 
 

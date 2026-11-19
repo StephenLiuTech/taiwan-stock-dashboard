@@ -321,6 +321,7 @@ class TransactionRecord:
     taxes: Decimal
     currency: str
     notes: str | None
+    gross_amount: Decimal | None = None
     broker_order: str | None = None
     financing_type: str | None = None
     gross_purchase_value: Decimal | None = None

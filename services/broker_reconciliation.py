@@ -203,6 +203,7 @@ class BrokerReconciliationEngine:
             settlement_date=record.settlement_date or record.trade_date,
             quantity=record.quantity,
             price=record.price,
+            gross_amount=record.gross_amount,
             fees=record.fee,
             taxes=record.tax,
             currency=record.currency,

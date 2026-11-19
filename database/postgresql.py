@@ -124,6 +124,7 @@ CREATE TABLE IF NOT EXISTS transactions (
     id TEXT PRIMARY KEY, symbol TEXT NOT NULL, market TEXT NOT NULL,
     transaction_type TEXT NOT NULL, trade_date TEXT NOT NULL,
     settlement_date TEXT NOT NULL, quantity TEXT NOT NULL, price TEXT NOT NULL,
+    gross_amount TEXT,
     fees TEXT NOT NULL, taxes TEXT NOT NULL, currency TEXT NOT NULL,
     financing_type TEXT CHECK (financing_type IS NULL OR financing_type = 'margin'),
     broker_order TEXT, notes TEXT,
@@ -341,6 +342,8 @@ def initialize_postgresql_schema(connection: PostgreSQLConnection) -> None:
             _migrate_postgresql_v14_to_v15(connection)
         if 0 < current_version <= 15:
             _migrate_postgresql_v15_to_v16(connection)
+        if 0 < current_version <= 16:
+            _migrate_postgresql_v16_to_v17(connection)
 
         for version in range(current_version + 1, SCHEMA_VERSION + 1):
             connection.execute(
@@ -574,4 +577,11 @@ def _migrate_postgresql_v15_to_v16(connection: PostgreSQLConnection) -> None:
                 "pre-AW854 cash position",
             ),
         ],
+    )
+
+
+def _migrate_postgresql_v16_to_v17(connection: PostgreSQLConnection) -> None:
+    """Persist broker-settled gross for new trades; legacy rows remain NULL."""
+    connection.execute(
+        "ALTER TABLE transactions ADD COLUMN IF NOT EXISTS gross_amount TEXT"
     )

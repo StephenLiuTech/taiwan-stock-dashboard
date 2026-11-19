@@ -445,7 +445,7 @@ class ReportSectionService:
                 item.id,
             ),
         ):
-            gross = transaction.quantity * transaction.price
+            gross = transaction.settled_gross_amount
             net = (
                 -(gross + transaction.fees + transaction.taxes)
                 if transaction.transaction_type is TransactionType.BUY

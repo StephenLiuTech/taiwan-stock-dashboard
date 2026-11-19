@@ -44,6 +44,9 @@ class FakeTransactionRepository:
     def add(self, transaction: Transaction) -> None:
         self.records[transaction.id] = transaction
 
+    def list_all(self) -> list[Transaction]:
+        return list(self.records.values())
+
     def list_filtered(
         self,
         *,
@@ -75,6 +78,61 @@ def test_add_transaction_uses_domain_validation_and_exact_decimals() -> None:
     assert result.quantity == Decimal("100.125")
     assert result.price == Decimal("1800.1234")
     assert repository.records["tx-1"].notes == "manual entry"
+
+
+@pytest.mark.parametrize(
+    ("symbol", "quantity", "price", "fee", "expected_gross", "expected_outlay"),
+    [
+        ("00919", "350", "29.81", "4", "10433", "10437"),
+        ("00878", "350", "30.48", "4", "10668", "10672"),
+        ("0056", "144", "48.56", "2", "6992", "6994"),
+    ],
+)
+def test_twse_twd_new_trade_uses_broker_integer_gross(
+    symbol: str,
+    quantity: str,
+    price: str,
+    fee: str,
+    expected_gross: str,
+    expected_outlay: str,
+) -> None:
+    repository = FakeTransactionRepository()
+    candidate = AddTransactionCommand(
+        transaction_id=f"trade-{symbol}",
+        symbol=symbol,
+        market="TWSE",
+        transaction_type="buy",
+        trade_date=date(2026, 11, 19),
+        settlement_date=None,
+        quantity=Decimal(quantity),
+        price=Decimal(price),
+        fees=Decimal(fee),
+        taxes=Decimal("0"),
+        currency="TWD",
+    )
+
+    result = AddTransactionUseCase(repository).execute(candidate, apply=False)  # type: ignore[arg-type]
+
+    assert result.gross_amount == Decimal(expected_gross)
+    assert result.gross_amount + result.fees == Decimal(expected_outlay)
+    assert repository.records == {}
+
+
+def test_legacy_transaction_without_broker_gross_keeps_exact_product() -> None:
+    transaction = Transaction(
+        id="legacy-fractional-gross",
+        symbol="00919",
+        market=Market.TWSE,
+        transaction_type=TransactionType.BUY,
+        trade_date=date(2026, 11, 18),
+        settlement_date=date(2026, 11, 18),
+        quantity=Decimal("350"),
+        price=Decimal("29.81"),
+        currency=Currency.TWD,
+    )
+
+    assert transaction.gross_amount is None
+    assert transaction.settled_gross_amount == Decimal("10433.50")
 
 
 def test_omitted_settlement_date_defaults_to_trade_date() -> None:

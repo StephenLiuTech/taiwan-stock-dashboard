@@ -788,12 +788,13 @@ class SQLiteTransactionRepository:
         self.connection.execute(
             """INSERT INTO transactions (
             id, symbol, market, transaction_type, trade_date, settlement_date,
-            quantity, price, fees, taxes, currency, notes, created_at, financing_type,
-            broker_order) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            quantity, price, gross_amount, fees, taxes, currency, notes, created_at,
+            financing_type, broker_order) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET symbol=excluded.symbol, market=excluded.market,
             transaction_type=excluded.transaction_type, trade_date=excluded.trade_date,
             settlement_date=excluded.settlement_date, quantity=excluded.quantity,
-            price=excluded.price, fees=excluded.fees, taxes=excluded.taxes,
+            price=excluded.price, gross_amount=excluded.gross_amount,
+            fees=excluded.fees, taxes=excluded.taxes,
             currency=excluded.currency, notes=excluded.notes,
             financing_type=excluded.financing_type,
             broker_order=excluded.broker_order""",
@@ -806,6 +807,7 @@ class SQLiteTransactionRepository:
                 transaction.settlement_date.isoformat(),
                 str(transaction.quantity),
                 str(transaction.price),
+                _optional_decimal(transaction.gross_amount),
                 str(transaction.fees),
                 str(transaction.taxes),
                 transaction.currency.value,
@@ -826,8 +828,8 @@ class SQLiteTransactionRepository:
         self.connection.execute(
             """INSERT INTO transactions (
             id, symbol, market, transaction_type, trade_date, settlement_date,
-            quantity, price, fees, taxes, currency, notes, created_at, financing_type,
-            broker_order) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            quantity, price, gross_amount, fees, taxes, currency, notes, created_at,
+            financing_type, broker_order) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 transaction.id,
                 transaction.symbol,
@@ -837,6 +839,7 @@ class SQLiteTransactionRepository:
                 transaction.settlement_date.isoformat(),
                 str(transaction.quantity),
                 str(transaction.price),
+                _optional_decimal(transaction.gross_amount),
                 str(transaction.fees),
                 str(transaction.taxes),
                 transaction.currency.value,
@@ -866,6 +869,11 @@ class SQLiteTransactionRepository:
         values.pop("created_at")
         for key in ("quantity", "price", "fees", "taxes"):
             values[key] = _decimal(values[key])
+        values["gross_amount"] = (
+            _decimal(values["gross_amount"])
+            if values.get("gross_amount") is not None
+            else None
+        )
         values["trade_date"] = date.fromisoformat(values["trade_date"])
         values["settlement_date"] = date.fromisoformat(values["settlement_date"])
         return Transaction.model_validate(values)

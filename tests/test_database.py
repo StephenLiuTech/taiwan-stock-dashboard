@@ -26,7 +26,7 @@ def test_sqlite_schema_14_to_15_adds_empty_lot_allocations_without_rewriting_row
 
     assert (
         connection.execute("SELECT MAX(version) FROM schema_version").fetchone()[0]
-        == 16
+        == SCHEMA_VERSION
     )
     assert connection.execute("SELECT COUNT(*) FROM lot_allocations").fetchone()[0] == 0
     assert (
@@ -99,7 +99,7 @@ def test_sqlite_schema_15_to_16_backfills_legacy_margin_position() -> None:
 
     assert (
         connection.execute("SELECT MAX(version) FROM schema_version").fetchone()[0]
-        == 16
+        == SCHEMA_VERSION
     )
     assert (
         connection.execute(
@@ -143,6 +143,38 @@ def test_sqlite_schema_15_to_16_backfills_legacy_margin_position() -> None:
         ("2027", "TWSE", "TWD"),
         ("00406A", "TWSE", "TWD"),
     ]
+    connection.close()
+
+
+def test_sqlite_schema_16_to_17_adds_nullable_gross_without_rewriting_legacy() -> None:
+    connection = sqlite3.connect(":memory:")
+    connection.row_factory = sqlite3.Row
+    connection.executescript(
+        """
+        CREATE TABLE schema_version (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);
+        INSERT INTO schema_version VALUES (16, 'before');
+        CREATE TABLE transactions (
+          id TEXT PRIMARY KEY, symbol TEXT NOT NULL, market TEXT NOT NULL,
+          transaction_type TEXT NOT NULL, trade_date TEXT NOT NULL,
+          settlement_date TEXT NOT NULL, quantity TEXT NOT NULL, price TEXT NOT NULL,
+          fees TEXT NOT NULL, taxes TEXT NOT NULL, currency TEXT NOT NULL,
+          financing_type TEXT, broker_order TEXT, notes TEXT, created_at TEXT NOT NULL);
+        INSERT INTO transactions VALUES
+          ('legacy','00919','TWSE','buy','2026-11-18','2026-11-18',
+           '350','29.81','4','0','TWD',NULL,NULL,NULL,'before');
+        """
+    )
+
+    initialize_schema(connection)
+
+    row = connection.execute(
+        "SELECT quantity, price, fees, gross_amount FROM transactions WHERE id='legacy'"
+    ).fetchone()
+    assert tuple(row) == ("350", "29.81", "4", None)
+    assert (
+        connection.execute("SELECT MAX(version) FROM schema_version").fetchone()[0]
+        == 17
+    )
     connection.close()
 
 
@@ -353,7 +385,7 @@ def test_sqlite_schema_10_to_11_preserves_existing_rows() -> None:
 
     assert (
         connection.execute("SELECT MAX(version) FROM schema_version").fetchone()[0]
-        == 16
+        == SCHEMA_VERSION
     )
     assert tuple(connection.execute("SELECT * FROM preserved").fetchone()) == (
         "one",
@@ -406,7 +438,7 @@ def test_sqlite_schema_11_to_12_backfills_valuation_provenance() -> None:
     assert row["unrealized_pnl"] == "123"
     assert (
         connection.execute("SELECT MAX(version) FROM schema_version").fetchone()[0]
-        == 16
+        == SCHEMA_VERSION
     )
     columns = {
         item[1]: item[3]
@@ -455,7 +487,7 @@ def test_sqlite_schema_12_to_13_preserves_rows_and_adds_empty_provenance() -> No
 
     assert (
         connection.execute("SELECT MAX(version) FROM schema_version").fetchone()[0]
-        == 16
+        == SCHEMA_VERSION
     )
     assert tuple(connection.execute("SELECT * FROM preserved").fetchone()) == (
         "one",
