@@ -29,6 +29,7 @@ from domain import (
 
 class TransactionCostPoolOpeningRepository(Protocol):
     def list_all(self) -> list[TransactionCostPoolOpening]: ...
+    def delete(self, opening: TransactionCostPoolOpening) -> None: ...
 
 
 class StockNetEquityHistoryRepository(Protocol):

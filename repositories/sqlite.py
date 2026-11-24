@@ -68,6 +68,29 @@ class SQLiteTransactionCostPoolOpeningRepository:
             for row in rows
         ]
 
+    def delete(self, opening: TransactionCostPoolOpening) -> None:
+        """Delete one exact audited opening as part of a controlled restatement."""
+        cursor = self.connection.execute(
+            """DELETE FROM transaction_cost_pool_openings
+            WHERE symbol = ? AND market = ? AND currency = ? AND effective_date = ?
+            AND cash_quantity = ? AND margin_quantity = ? AND source = ?
+            AND source_reference = ?""",
+            (
+                opening.symbol,
+                opening.market.value,
+                opening.currency.value,
+                opening.effective_date.isoformat(),
+                str(opening.cash_quantity),
+                str(opening.margin_quantity),
+                opening.source,
+                opening.source_reference,
+            ),
+        )
+        if cursor.rowcount != 1:
+            raise ValueError("transaction cost-pool opening precondition failed")
+        if self.auto_commit:
+            self.connection.commit()
+
 
 class SQLiteLotAllocationRepository:
     """Preserve exact Decimal lot matches and their broker provenance."""
