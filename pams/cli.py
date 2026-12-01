@@ -13,7 +13,12 @@ from pathlib import Path
 from config import get_settings
 from config.yaml_loader import ConfigurationError
 from core.constants import PROJECT_ROOT
-from database.provider import redact_database_url
+from database.preflight import RuntimeRoles, validate_deployment
+from database.provider import (
+    database_url_for_override,
+    open_database,
+    redact_database_url,
+)
 from domain import Currency, Market
 from market_data import (
     ProviderDataError,
@@ -158,6 +163,22 @@ def build_parser() -> argparse.ArgumentParser:
         "migrate", help="migrate configured SQLite data to PostgreSQL"
     )
     migrate.add_argument("--verbose", action="store_true")
+    db = commands.add_parser("db", help="inspect or explicitly manage database schema")
+    schema_commands = db.add_subparsers(dest="db_command", required=True)
+    for name, help_text in (
+        ("schema-status", "check schema compatibility without writes"),
+        ("init", "initialize an empty database without seed data"),
+        ("upgrade", "upgrade an existing database schema"),
+    ):
+        schema = schema_commands.add_parser(name, help=help_text)
+        schema.add_argument("--database", type=Path)
+    preflight = schema_commands.add_parser(
+        "preflight", help="check deployment schema and runtime privileges"
+    )
+    preflight.add_argument("--database", type=Path)
+    preflight.add_argument("--dashboard-role")
+    preflight.add_argument("--daily-report-role")
+    preflight.add_argument("--migration-role")
     fx = commands.add_parser("fx", help="manage persisted foreign-exchange rates")
     fx_commands = fx.add_subparsers(dest="fx_command", required=True)
     fx_backfill = fx_commands.add_parser(
@@ -562,6 +583,37 @@ def main(argv: Sequence[str] | None = None) -> int:
     """Run a PAMS command and return its explicit process exit code."""
     arguments = build_parser().parse_args(argv)
     try:
+        if arguments.command == "db":
+            command = arguments.db_command
+            url = database_url_for_override(
+                arguments.database, get_settings().database_url
+            )
+            database = open_database(url, create=command == "init")
+            try:
+                if command == "preflight":
+                    names = (
+                        arguments.dashboard_role,
+                        arguments.daily_report_role,
+                        arguments.migration_role,
+                    )
+                    if any(names) and not all(names):
+                        raise ValueError(
+                            "Supply all three PostgreSQL role names together"
+                        )
+                    roles = RuntimeRoles(*names) if all(names) else None
+                    if database.backend == "postgresql":
+                        database.connection.execute("BEGIN READ ONLY")
+                    else:
+                        database.connection.execute("PRAGMA query_only = ON")
+                    version = validate_deployment(database, roles)
+                elif command == "schema-status":
+                    version = database.validate_schema()
+                else:
+                    version = database.manage_schema(upgrade=command == "upgrade")
+            finally:
+                database.connection.close()
+            print(f"PAMS {database.backend} schema version: {version}")
+            return int(ExitCode.SUCCESS)
         if arguments.command == "demo-data":
             result = compose_demo_data().execute(arguments.database)
             print(format_demo_data_report(result))

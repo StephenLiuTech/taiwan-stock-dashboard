@@ -219,7 +219,6 @@ def install_fake_composition(
                 connection=connection,
                 engine=engine,  # type: ignore[arg-type]
                 database_path=database_override or Path("configured.db"),
-                seeded=False,
                 calendar=calendar or FakeCalendar(),  # type: ignore[arg-type]
                 status=FakeStatusService(),  # type: ignore[arg-type]
                 verification=(  # type: ignore[arg-type]
@@ -456,7 +455,6 @@ def test_verify_failed_returns_exit_eight(
                 connection=connection,
                 engine=FakeEngine(),  # type: ignore[arg-type]
                 database_path=Path("configured.db"),
-                seeded=False,
                 calendar=FakeCalendar(),  # type: ignore[arg-type]
                 status=FakeStatusService(),  # type: ignore[arg-type]
                 verification=FakeVerificationService(failed=True),  # type: ignore[arg-type]

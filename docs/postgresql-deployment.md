@@ -1,0 +1,117 @@
+# PostgreSQL deployment checks and recovery
+
+## Role contract
+
+Provision four separate roles under a separately approved database change.
+Use the same role matrix as the deployment check. See
+[database/preflight.py](../database/preflight.py). The following grants cover
+normal runtime flows. Controlled financial repair, ledger import, and
+historical correction need separate authorization and scoped DML.
+
+| Tables | Dashboard | Daily Report | Schema Checker |
+| --- | --- | --- | --- |
+| `schema_version` | SELECT | SELECT | SELECT |
+| `holdings`, for entry and global-market position projection | SELECT, INSERT, UPDATE | SELECT, INSERT, UPDATE | — |
+| `transactions` | SELECT, INSERT | SELECT | — |
+| `liabilities`, `margin_financing_positions` | SELECT, INSERT, UPDATE | SELECT | — |
+| `liability_principal_events` | SELECT, INSERT | SELECT | — |
+| `investment_cost_events` | SELECT, INSERT | SELECT, INSERT | — |
+| `corporate_actions`, `lot_allocations`, `transaction_cost_pool_openings` | SELECT | SELECT | — |
+| `price_quotes` | SELECT | SELECT, INSERT, UPDATE, DELETE | — |
+| `fx_rates`, `dividend_events` | SELECT | SELECT, INSERT, UPDATE | — |
+| `daily_snapshots`, `position_snapshots` | SELECT | SELECT, INSERT, DELETE | — |
+| `annual_pnl_snapshots` | SELECT | SELECT, INSERT | — |
+| `report_deliveries` | — | SELECT, INSERT, UPDATE | — |
+| `watchlist`, `stock_net_equity_history` | — | SELECT | — |
+| `dividends`, `broker_import_records` | — | — | — |
+
+Daily Report's DELETE grants support the existing date-scoped quote and snapshot
+replacement. Annual P&L remains insert-only in normal operation. The roles use
+no application sequences. The Schema Checker also reads PostgreSQL catalog
+metadata. Runtime roles may connect to the target database and use the PAMS
+schema. Give them no database CREATE or TEMP, no schema CREATE, no ownership,
+no memberships, no GRANT OPTION, and no elevated attributes such as CREATEROLE
+or BYPASSRLS. They cannot CREATE, ALTER, DROP, or CREATE INDEX, or change schema
+version rows. Checker credentials are separate from both runtime credentials.
+
+The Migration Admin can CONNECT and owns the PAMS schema and schema objects,
+so it can create indexes and tables, alter or drop owned objects, perform
+approved migration DML, and write schema version rows. It does not require
+cluster superuser, database creation, replication, or a runtime role
+membership. In the test, a disposable administrator provisions roles and
+creates databases before handing schema ownership to the Migration Admin.
+
+Review effective PUBLIC and default privileges before provisioning.
+On the dedicated test database, revoke PUBLIC access on the database and
+schema, grant CONNECT and USAGE explicitly, and grant table privileges
+by name after initialization. Do not grant runtime privileges to future tables
+or sequences through default ACLs. Inspect owner-specific default changes,
+effective ACLs, and any hosted-service role inheritance before adoption.
+Supabase's current engine major version and hosted-role behavior remain
+unverified. Schema version 17 is the application format.
+
+## Preflight
+
+Every runtime startup uses the lightweight schema ledger check. Deployment
+preflight adds targeted tables, critical column types, primary and unique
+keys, foreign keys, the broker-order partial unique index, the report status
+constraint and effective runtime privileges. SQLite uses read-only metadata
+PRAGMAs. PostgreSQL uses catalog queries and privilege functions. No DDL or
+repair is executed.
+
+```text
+pams db preflight --database data/pams.db
+pams db preflight --dashboard-role pams_dashboard --daily-report-role pams_report --migration-role pams_migration
+```
+
+For the PostgreSQL form, configure the connection as the Schema Checker.
+A preflight failure blocks activation. The checks describe the PAMS schema
+contract, not a full catalog comparison. On PostgreSQL, run the actual role
+smoke tests as well, particularly when using a pooler, RLS or managed roles.
+
+## Isolated PostgreSQL acceptance
+
+PostgreSQL 17.12 uses the same pinned OCI manifest index in DEV and CI.
+The index includes linux/arm64/v8 for Mac mini and linux/amd64 for GitHub x64. The test
+container must be named `pams-test-postgresql`, have the test label
+`org.pams.purpose=phase21-test`, and publish port 5432 on loopback. Pass the
+local `pams_test` role and database URL to pytest through
+`PAMS_TEST_POSTGRESQL_URL` in the test process. Keep credentials out of dotenv,
+shell history and Git. The fixtures create and remove uniquely named
+databases and test roles. The dedicated Linux job runs the PostgreSQL test
+modules, migration tests and preflight tests and fails if any are skipped.
+The Linux, Windows and macOS quality jobs still run the full suite with
+conditional skips for the real PostgreSQL modules when no service is present.
+
+```text
+uv run --no-sync python -m pytest -s tests/test_postgresql_integration.py tests/test_postgresql_deployment.py tests/test_runtime_schema.py tests/test_deployment_preflight.py tests/test_database_migration.py
+```
+
+## Backup, restore and release rollback
+
+The test uses a disposable source and a different empty destination. The
+database names below are placeholders managed by the test fixture.
+
+```bash
+docker exec pams-test-postgresql pg_dump -U pams_test -Fc --no-owner --no-acl -d "$SOURCE_TEST_DB" > synthetic.dump
+docker exec -i pams-test-postgresql pg_restore -U pams_test --no-owner --no-acl --exit-on-error --single-transaction -d "$EMPTY_TARGET_TEST_DB" < synthetic.dump
+```
+
+An **application backup restore** restores schema and logical application data
+into an empty database. The test records dump and restore duration and archive size. It checks counts
+across PAMS tables, Decimal values, ledger replay against holdings, financing,
+quotes, both snapshot grains, annual P&L, and application valuation against
+the restored copy. This archive excludes ownership and ACLs.
+
+**Database role recreation** provisions the independent roles separately.
+**Ownership and ACL restoration** assigns schema and object owners, applies
+the approved ACLs and runs preflight using the separate Checker. The isolated
+exercise does not establish a Supabase disaster recovery baseline. On failure, retain the
+archive and diagnostics, investigate without changing the source, and use
+another empty test database for a follow-up restore.
+
+Application rollback selects the previous compatible code and environment.
+Database restore is a separately approved recovery action, with verified
+backup coverage, restoration testing, a maintenance plan and financial
+reconciliation. A deployment agent must never automatically restore
+Production following an application health check failure.

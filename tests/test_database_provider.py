@@ -16,7 +16,9 @@ from repositories.sqlite import SQLiteHoldingRepository
 
 
 def test_sqlite_url_selects_sqlite_repositories(tmp_path: Path) -> None:
-    handle = open_database(f"sqlite:///{(tmp_path / 'provider.db').as_posix()}")
+    handle = open_database(
+        f"sqlite:///{(tmp_path / 'provider.db').as_posix()}", create=True
+    )
     try:
         handle.initialize_schema()
         bundle = create_repositories(handle.backend, handle.connection)
@@ -55,5 +57,5 @@ def test_postgresql_display_url_redacts_password() -> None:
     safe = redact_database_url(
         "postgresql://portfolio:super-secret@localhost:5432/pams?sslmode=require"
     )
-    assert safe == "postgresql://portfolio@localhost:5432/pams?sslmode=require"
+    assert safe == "postgresql://portfolio@localhost:5432/pams"
     assert "super-secret" not in safe

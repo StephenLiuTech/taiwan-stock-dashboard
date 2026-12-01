@@ -10,6 +10,7 @@ import pytest
 
 import pams.composition
 from config import get_settings
+from database.provider import open_database
 from database.schema import SCHEMA_VERSION
 from domain import Market
 from market_data.transport import JSONRecord
@@ -20,7 +21,8 @@ from pams.composition import (
     compose_ledger_operations,
     resolve_database_path,
 )
-from services import DuplicateSnapshotError
+from repositories.provider import create_repositories
+from services import BootstrapService, DuplicateSnapshotError
 
 
 class StaticProvider:
@@ -74,31 +76,39 @@ def test_configured_database_path_is_used(
         get_settings.cache_clear()
 
 
-def test_override_database_path_and_bootstrap_are_idempotent(tmp_path: Path) -> None:
-    database = tmp_path / "override.db"
-    with compose_application(database, providers=providers()) as first:
-        assert first.database_path == database.resolve()
-        assert first.seeded is True
-        assert row_count(first.connection, "holdings") == 5
-    with compose_application(database, providers=providers()) as second:
-        assert second.seeded is False
-        assert row_count(second.connection, "holdings") == 5
-        assert row_count(second.connection, "liabilities") == 2
+def prepare_database(path: Path, *, seed: bool = False) -> Path:
+    database = open_database(f"sqlite:///{path.as_posix()}", create=True)
+    try:
+        database.manage_schema()
+        if seed:
+            repos = create_repositories(database.backend, database.connection)
+            assert BootstrapService(
+                database.connection, repos.holdings, repos.liabilities
+            ).initialize()
+    finally:
+        database.connection.close()
+    return path
 
 
-def test_ledger_composition_initializes_schema_without_bootstrap(
-    tmp_path: Path,
-) -> None:
-    database = tmp_path / "ledger.db"
+def test_application_accepts_empty_schema_without_bootstrap(tmp_path: Path) -> None:
+    database = prepare_database(tmp_path / "override.db")
+    for _ in range(2):
+        with compose_application(database, providers=providers()) as application:
+            assert application.database_path == database.resolve()
+            assert row_count(application.connection, "holdings") == 0
+            assert row_count(application.connection, "liabilities") == 0
+
+
+def test_ledger_composition_uses_initialized_schema(tmp_path: Path) -> None:
+    database = prepare_database(tmp_path / "ledger.db")
     with compose_ledger_operations(database, providers=providers()) as application:
-        assert application.seeded is False
         assert row_count(application.connection, "holdings") == 0
         assert row_count(application.connection, "liabilities") == 0
         assert row_count(application.connection, "transactions") == 0
 
 
 def test_dry_run_validates_but_does_not_write_market_tables(tmp_path: Path) -> None:
-    database = tmp_path / "dry-run.db"
+    database = prepare_database(tmp_path / "dry-run.db", seed=True)
     with compose_application(database, providers=providers()) as application:
         result = application.engine.preview(date(2026, 7, 22))
         assert len(result.quotes) == 5
@@ -110,7 +120,7 @@ def test_dry_run_validates_but_does_not_write_market_tables(tmp_path: Path) -> N
 def test_application_update_is_idempotent_and_engine_protects_duplicate(
     tmp_path: Path,
 ) -> None:
-    database = tmp_path / "persisted.db"
+    database = prepare_database(tmp_path / "persisted.db", seed=True)
     with compose_application(database, providers=providers()) as application:
         first = application.update_portfolio.execute()
         assert first.mode.value == "updated"
@@ -131,7 +141,7 @@ def test_application_update_is_idempotent_and_engine_protects_duplicate(
 def test_update_projects_all_same_day_transactions_into_shared_position(
     tmp_path: Path,
 ) -> None:
-    database = tmp_path / "transaction-projection.db"
+    database = prepare_database(tmp_path / "transaction-projection.db")
     trade_date = date(2026, 7, 24)
     with compose_application(database, providers=providers("1150724")) as application:
         assert application.add_transaction is not None
@@ -215,7 +225,7 @@ def test_update_projects_all_same_day_transactions_into_shared_position(
 def test_dashboard_use_cases_are_composed_for_populated_database(
     tmp_path: Path,
 ) -> None:
-    database = tmp_path / "dashboard.db"
+    database = prepare_database(tmp_path / "dashboard.db", seed=True)
     with compose_application(database, providers=providers()) as application:
         application.update_portfolio.execute()
         assert application.valuate_portfolio is not None
@@ -230,7 +240,7 @@ def test_dashboard_use_cases_are_composed_for_populated_database(
 def test_daily_report_production_composition_dry_run(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    database = tmp_path / "daily-report.db"
+    database = prepare_database(tmp_path / "daily-report.db", seed=True)
     monkeypatch.setenv("PAMS_EMAIL_FROM", "sender@example.com")
     monkeypatch.setenv("PAMS_EMAIL_TO", "recipient@example.com")
     get_settings.cache_clear()
@@ -254,7 +264,7 @@ def test_daily_report_production_composition_dry_run(
 def test_daily_report_production_composition_selects_microsoft_graph(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    database = tmp_path / "graph-report.db"
+    database = prepare_database(tmp_path / "graph-report.db", seed=True)
     cache_path = tmp_path / "msal-cache.json"
     created: dict[str, object] = {}
 
@@ -299,7 +309,7 @@ def test_daily_report_production_composition_selects_microsoft_graph(
 def test_daily_report_production_composition_selects_resend(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    database = tmp_path / "resend-report.db"
+    database = prepare_database(tmp_path / "resend-report.db", seed=True)
     created: dict[str, object] = {}
 
     class TransportStub:
@@ -407,7 +417,7 @@ def test_daily_report_validates_only_selected_transport(
             match=rf"Missing configuration for {display_name} transport:\n{missing}",
         ):
             with compose_daily_report(
-                tmp_path / f"{transport}.db", providers=providers()
+                prepare_database(tmp_path / f"{transport}.db"), providers=providers()
             ):
                 pass
     finally:
@@ -415,7 +425,7 @@ def test_daily_report_validates_only_selected_transport(
 
 
 def test_operational_status_reports_database_state(tmp_path: Path) -> None:
-    database = tmp_path / "status.db"
+    database = prepare_database(tmp_path / "status.db", seed=True)
     with compose_application(database, providers=providers()) as application:
         application.engine.refresh(date(2026, 7, 22))
         status = application.status.read(application.calendar.market_availability())
@@ -430,7 +440,7 @@ def test_operational_status_reports_database_state(tmp_path: Path) -> None:
 
 
 def test_offline_operational_verification_passes(tmp_path: Path) -> None:
-    database = tmp_path / "verify.db"
+    database = prepare_database(tmp_path / "verify.db", seed=True)
     with compose_application(database, providers=providers()) as application:
         report = application.verification.run()
         assert report.failed is False
@@ -450,7 +460,7 @@ def test_offline_operational_verification_passes(tmp_path: Path) -> None:
 def test_offline_verification_fails_when_official_data_is_empty(
     tmp_path: Path,
 ) -> None:
-    database = tmp_path / "verify-failure.db"
+    database = prepare_database(tmp_path / "verify-failure.db", seed=True)
     failing_providers = (
         StaticProvider(Market.TWSE, []),
         StaticProvider(
@@ -468,7 +478,7 @@ def test_offline_verification_fails_when_official_data_is_empty(
 def test_verification_warns_when_official_market_dates_disagree(
     tmp_path: Path,
 ) -> None:
-    database = tmp_path / "verify-warning.db"
+    database = prepare_database(tmp_path / "verify-warning.db", seed=True)
     mixed_providers = (
         StaticProvider(
             Market.TWSE,

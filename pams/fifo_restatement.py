@@ -9,7 +9,7 @@ from pathlib import Path
 
 from config import get_settings
 from database.provider import open_database
-from database.schema import SCHEMA_VERSION, initialize_schema
+from database.schema import initialize_schema
 from domain import (
     Currency,
     FinancingType,
@@ -282,11 +282,7 @@ def main(argv: list[str] | None = None) -> int:
             target.connection.execute(
                 "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"
             )
-            version = target.connection.execute(
-                "SELECT MAX(version) FROM schema_version"
-            ).fetchone()[0]
-            if version != SCHEMA_VERSION:
-                raise ValueError("Unexpected production schema version")
+            target.validate_schema()
             local = _clone(target.connection)
             target.connection.rollback()
             try:
@@ -296,6 +292,7 @@ def main(argv: list[str] | None = None) -> int:
                 local.close()
         else:
             _verified_backup(args.backup, args.backup_sha256)
+            target.validate_schema()
             target.connection.rollback()
             repositories = create_repositories("postgresql", target.connection)
             plan = FifoRestatementUseCase(target.connection, repositories).apply(

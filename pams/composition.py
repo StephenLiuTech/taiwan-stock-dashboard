@@ -97,7 +97,7 @@ from pams.delivery import (
 )
 from pams.operations import OperationalStatusService, VerificationService
 from repositories.provider import RepositoryBundle, create_repositories
-from services import BootstrapService, HoldingProjectionMetadata, TransactionEngine
+from services import HoldingProjectionMetadata, TransactionEngine
 
 
 @dataclass(frozen=True)
@@ -107,7 +107,6 @@ class ApplicationContext:
     connection: object
     engine: MarketDataEngine
     database_path: Path
-    seeded: bool
     calendar: MarketCalendar
     status: OperationalStatusService
     verification: VerificationService
@@ -180,9 +179,9 @@ def compose_stock_net_equity_import(
     )
     database_url = database_url_for_override(database_override, settings.database_url)
     database = open_database(database_url)
-    database.initialize_schema()
-    repositories = create_repositories(database.backend, database.connection)
     try:
+        database.validate_schema()
+        repositories = create_repositories(database.backend, database.connection)
         yield ImportStockNetEquityHistoryUseCase(
             ExcelV15StockNetEquitySource(),
             repositories.stock_net_equity_history,
@@ -220,15 +219,9 @@ def compose_fx_backfill(
     if not alpha_key:
         raise ValueError("PAMS_ALPHA_VANTAGE_API_KEY is required for FX backfill")
     database_url = database_url_for_override(database_override, settings.database_url)
-    if (
-        database_url.startswith("sqlite:///")
-        and not resolve_sqlite_path(database_url).exists()
-    ):
-        raise ValueError(
-            f"Database does not exist: {resolve_sqlite_path(database_url)}"
-        )
     database = open_database(database_url)
     try:
+        database.validate_schema()
         repositories = create_repositories(database.backend, database.connection)
         transport = UrllibJSONDocumentTransport(
             timeout_seconds=settings.market_http_timeout_seconds,
@@ -262,12 +255,12 @@ def compose_broker_actual_interest(
     database_url = database_url_for_override(database_override, settings.database_url)
     database = open_database(database_url)
     try:
-        if apply:
-            database.initialize_schema()
-        elif database.backend == "postgresql":
-            database.connection.execute("BEGIN TRANSACTION READ ONLY")
-        else:
-            database.connection.execute("PRAGMA query_only = ON")
+        if not apply:
+            if database.backend == "postgresql":
+                database.connection.execute("BEGIN TRANSACTION READ ONLY")
+            else:
+                database.connection.execute("PRAGMA query_only = ON")
+        database.validate_schema()
         repositories = create_repositories(database.backend, database.connection)
         yield RecordBrokerActualInterestUseCase(
             repositories.investment_cost_events,
@@ -286,10 +279,9 @@ def compose_bootstrap_import(
     settings = get_settings()
     database_url = database_url_for_override(database_override, settings.database_url)
     database = open_database(database_url)
-    if not database.exists():
-        raise ValueError(f"Database does not exist: {database.location}")
     connection = database.connection
     try:
+        database.validate_schema()
         repositories = create_repositories(database.backend, connection)
         yield BootstrapImportUseCase(
             repositories.holdings,
@@ -313,13 +305,11 @@ def compose_application(
     verbose: bool = False,
     providers: tuple[MarketDataProvider, ...] | None = None,
 ) -> Iterator[ApplicationContext]:
-    """Initialize storage, bootstrap data, and wire a market-data engine."""
+    """Connect to a compatible database and wire application workflows."""
     with _compose(
         database_override,
         verbose=verbose,
         providers=providers,
-        initialize=True,
-        bootstrap=True,
     ) as context:
         yield context
 
@@ -542,8 +532,6 @@ def compose_operations(
         database_override,
         verbose=verbose,
         providers=providers,
-        initialize=False,
-        bootstrap=False,
     ) as context:
         yield context
 
@@ -555,13 +543,11 @@ def compose_ledger_operations(
     verbose: bool = False,
     providers: tuple[MarketDataProvider, ...] | None = None,
 ) -> Iterator[ApplicationContext]:
-    """Initialize schema for ledger writes without bootstrapping holdings."""
+    """Wire ledger writes against a compatible schema."""
     with _compose(
         database_override,
         verbose=verbose,
         providers=providers,
-        initialize=True,
-        bootstrap=False,
     ) as context:
         yield context
 
@@ -572,42 +558,19 @@ def _compose(
     *,
     verbose: bool,
     providers: tuple[MarketDataProvider, ...] | None,
-    initialize: bool,
-    bootstrap: bool,
 ) -> Iterator[ApplicationContext]:
     logging_config = load_logging_config()
     settings = get_settings()
     configure_logging("DEBUG" if verbose else settings.log_level, logging_config.format)
     database_url = database_url_for_override(database_override, settings.database_url)
-    if (
-        not initialize
-        and database_url.startswith("sqlite:///")
-        and not resolve_sqlite_path(database_url).exists()
-    ):
-        missing_path = resolve_sqlite_path(database_url)
-        raise ValueError(
-            f"Database does not exist: {missing_path}. "
-            "Run 'python -m pams demo-data' for a usable first-run database."
-        )
     database = open_database(database_url)
     database_path = database.location
-    if not initialize and not database.exists():
-        raise ValueError(
-            f"Database does not exist: {database_path}. "
-            "Run 'python -m pams demo-data' for a usable first-run database."
-        )
     connection = database.connection
     try:
-        if initialize or database.backend == "postgresql":
-            database.initialize_schema()
+        database.validate_schema()
         repositories = create_repositories(database.backend, connection)
         holdings = repositories.holdings
         liabilities = repositories.liabilities
-        seeded = (
-            BootstrapService(connection, holdings, liabilities).initialize()
-            if bootstrap
-            else False
-        )
         using_default_providers = providers is None
 
         def latest_transport(market: Market) -> UrllibJSONTransport:
@@ -869,7 +832,6 @@ def _compose(
             repositories=repositories,
             engine=engine,
             database_path=database_path,
-            seeded=seeded,
             calendar=calendar,
             status=status_service,
             verification=verification_service,

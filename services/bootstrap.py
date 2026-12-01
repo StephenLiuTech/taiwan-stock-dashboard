@@ -71,7 +71,7 @@ SEED_LIABILITIES = (
 
 
 class BootstrapService:
-    """Initialize storage and seed known data only into a fully empty portfolio."""
+    """Seed example data only into a fully empty, initialized portfolio."""
 
     def __init__(
         self,
@@ -84,7 +84,7 @@ class BootstrapService:
         self.liabilities = liabilities
 
     def initialize(self) -> bool:
-        """Initialize schema and return whether seed records were inserted."""
+        """Return whether example records were inserted."""
         if self.holdings.list_all() or self.liabilities.list_all():
             return False
         for holding in SEED_HOLDINGS:

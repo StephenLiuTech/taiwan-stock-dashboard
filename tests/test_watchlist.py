@@ -64,6 +64,7 @@ def test_watchlist_use_case_duplicate_missing_and_missing_quote(connection) -> N
 def test_watchlist_cli_round_trip(tmp_path: Path, capsys) -> None:
     database = tmp_path / "watchlist.db"
     common = ["--database", str(database)]
+    assert main(["db", "init", *common]) == 0
     assert main(["watchlist", "add", "2330", "--market", "TWSE", *common]) == 0
     assert main(["watchlist", "list", *common]) == 0
     assert "2330 | TWSE" in capsys.readouterr().out
