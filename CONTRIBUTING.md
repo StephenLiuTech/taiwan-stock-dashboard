@@ -77,6 +77,37 @@ Keep each commit internally consistent and independently reviewable.
   change states otherwise.
 - Follow Black formatting and Ruff rules configured in `pyproject.toml`.
 
+## Python and dependencies
+
+Python 3.12.x is the supported range. `.python-version` selects the minor
+series. Record the actual patch from `uv run --no-sync python --version`.
+Windows and macOS may run different 3.12 security patch levels when their
+distributions differ. Use a maintained patch available for the platform.
+
+Install uv using the [official installation instructions](https://docs.astral.sh/uv/getting-started/installation/)
+and match `[tool.uv].required-version` in `pyproject.toml`. A pip-based
+bootstrap is `python -m pip install uv==0.13.10` in a separate tool environment.
+In a development checkout run `uv sync --locked --extra dev`; for an approved
+runtime checkout run `uv sync --locked --no-dev --no-editable`. uv uses a
+checkout-local `.venv` on both platforms. To migrate from pip, create a fresh
+DEV checkout or move the old DEV environment aside and recreate `.venv` with
+uv. Preserve the old environment until checks pass. Keep production
+environments and credentials outside the migration.
+
+`pyproject.toml` declares runtime dependencies and the `dev` extra. `uv.lock`
+records the cross-platform resolution, including transitive dependencies.
+Platform markers can legitimately select different wheels or dependencies.
+Keep one lockfile and verify Windows x64, macOS ARM64, and Linux x64 in CI.
+The setuptools constraint pins the build backend used by uv. Runtime
+dependencies include the supported spreadsheet reader and email transports.
+
+Change direct dependency constraints in `pyproject.toml`, run `uv lock`,
+and review the lock diff in the same PR. Use `uv lock --upgrade-package NAME`
+for an intentional targeted upgrade. Run `uv lock --check` and both locked
+install modes before submitting. For a legacy requirements consumer, generate
+an export on demand with `uv export --locked --format requirements-txt --no-dev --no-emit-project`.
+The repository maintains the lockfile as the source for repeatable installs.
+
 ## Testing requirements
 
 Every feature requires focused unit tests and appropriate regression coverage.
@@ -85,10 +116,12 @@ Every bug fix requires a test that fails before the fix.
 Run:
 
 ```bash
-python -m black --check .
-python -m ruff check .
-python -m pytest --basetemp=.pytest_tmp
-python -m compileall .
+uv lock --check
+uv sync --locked --extra dev
+uv run --no-sync python -m black --check .
+uv run --no-sync python -m ruff check .
+uv run --no-sync python -m pytest --basetemp=.pytest_tmp
+uv run --no-sync python -m compileall -q app.py config core database domain market_calendar market_data pams repositories services tests
 git diff --check
 ```
 

@@ -171,50 +171,35 @@ application-provided values.
 
 ## Requirements
 
-- Python 3.11 or 3.12
-- SQLite, included with supported Python installations, or PostgreSQL
-- Network access only when fetching official TWSE or TPEx data
+- Python **3.12.x**. `requires-python` sets the supported range and
+  `.python-version` selects the 3.12 series. Use `python --version` inside
+  the environment to record the actual patch version. Patch versions may differ
+  by platform.
+- SQLite for isolated development, or PostgreSQL for configured deployments.
 
 ## Installation
 
-Create and activate an isolated environment:
+Install the [uv version pinned in `pyproject.toml`](https://docs.astral.sh/uv/getting-started/installation/)
+and check it with `uv --version`. With Python 3.12 already available locally,
+run these commands from your development checkout on Windows PowerShell or macOS:
 
-```bash
-python -m venv .venv
+```text
+uv sync --locked --extra dev
+uv run --no-sync python --version
+uv run --no-sync python -m pams --version
 ```
 
-Linux or macOS:
+uv creates a separate `.venv` in each checkout. macOS uses `.venv/bin` and
+Windows uses `.venv\Scripts`. If several interpreters are installed, pass the
+full path to the chosen Python 3.12 executable with `--python`. To provision
+a Python installation through uv, run `uv python install 3.12`.
 
-```bash
-source .venv/bin/activate
-```
-
-Windows PowerShell:
-
-```powershell
-.\.venv\Scripts\Activate.ps1
-```
-
-Install PAMS and its runtime dependencies:
-
-```bash
-python -m pip install --upgrade pip
-python -m pip install -e .
-```
-
-For development and release validation:
-
-```bash
-python -m pip install -e ".[dev]"
-```
-
-Both `python -m pams` and the installed `pams` console command are supported.
-
-Confirm the installed release with:
-
-```bash
-python -m pams --version
-```
+In a separately approved release checkout, install runtime dependencies with
+`uv sync --locked --no-dev --no-editable`. Both `python -m pams` and the
+installed `pams` command are supported. When using SQLite with a non-editable
+installation, configure an absolute SQLite path. See the
+[contribution guide](CONTRIBUTING.md#python-and-dependencies) for migrating a pip
+environment and updating the lock.
 
 ## Configuration
 
@@ -704,14 +689,19 @@ Resend
 Email recipient
 ```
 
-The workflow is
-[`.github/workflows/daily-report.yml`](.github/workflows/daily-report.yml).
-It runs on weekdays at `13:35 Asia/Taipei`, using:
+The [GitHub Actions Daily Report workflow](.github/workflows/daily-report.yml)
+is currently `disabled_manually`. The Mac mini runs the production Daily
+Report daily at **16:00 Asia/Taipei**. The disabled cloud workflow defines a
+weekday schedule at **13:40 Asia/Taipei** and still installs PAMS with pip on
+Python 3.11.
 
-```text
-35 13 * * 1-5
-timezone: Asia/Taipei
-```
+PAMS now requires Python `>=3.12,<3.13` and uses `uv.lock` for dependencies.
+Before re-enabling the cloud workflow, update its Python version and dependency
+installation to use the locked runtime. In an isolated environment, test the
+workflow, verify the generated report, and confirm that repeated delivery
+attempts follow the expected idempotency rules. Confirm the Mac mini schedule
+cutover plan before enabling cloud delivery so the two schedulers cannot send
+the same report.
 
 Configure these repository-level GitHub Actions secrets:
 

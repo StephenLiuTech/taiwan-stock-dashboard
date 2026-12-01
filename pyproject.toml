@@ -7,7 +7,7 @@ name = "pams"
 version = "1.0.0"
 description = "Personal Asset Management System"
 readme = "README.md"
-requires-python = ">=3.11,<3.13"
+requires-python = ">=3.12,<3.13"
 dependencies = [
     "msal>=1.37,<2.0",
     "openpyxl>=3.1,<4.0",
@@ -33,6 +33,15 @@ dev = [
     "ruff>=0.8,<1.0",
 ]
 
+[tool.uv]
+required-version = "==0.13.10"
+build-constraint-dependencies = ["setuptools==84.2.1"]
+required-environments = [
+    "sys_platform == 'darwin' and platform_machine == 'arm64'",
+    "sys_platform == 'win32' and platform_machine == 'AMD64'",
+    "sys_platform == 'linux' and platform_machine == 'x86_64'",
+]
+
 [tool.setuptools]
 packages = [
     "config",
@@ -44,6 +53,7 @@ packages = [
     "market_calendar",
     "pams",
     "pams.application",
+    "pams.brokerage",
     "pams.dashboard",
     "pams.delivery",
     "pams.reporting",
@@ -56,11 +66,11 @@ config = ["*.yaml"]
 
 [tool.black]
 line-length = 88
-target-version = ["py311"]
+target-version = ["py312"]
 
 [tool.ruff]
 line-length = 88
-target-version = "py311"
+target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "ANN"]
