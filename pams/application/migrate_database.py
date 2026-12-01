@@ -1,5 +1,6 @@
 """Atomic SQLite-to-PostgreSQL data migration."""
 
+from contextlib import ExitStack
 from dataclasses import dataclass
 from time import perf_counter
 
@@ -55,14 +56,17 @@ class MigrateDatabaseUseCase:
 
     def execute(self) -> DatabaseMigrationResult:
         started = perf_counter()
-        source = open_database(self.source_url)
-        destination = open_database(self.destination_url)
-        try:
+        with ExitStack() as stack:
+            source = open_database(self.source_url)
+            stack.callback(source.connection.close)
+            destination = open_database(self.destination_url)
+            stack.callback(destination.connection.close)
             if source.backend != "sqlite" or destination.backend != "postgresql":
                 raise DatabaseMigrationError(
                     "migration requires a SQLite source and PostgreSQL destination"
                 )
-            destination.initialize_schema()
+            source.validate_schema()
+            destination.manage_schema()
             copied = self._copy(source.connection, destination.connection)
             return DatabaseMigrationResult(
                 source.display_url,
@@ -70,9 +74,6 @@ class MigrateDatabaseUseCase:
                 tuple(copied),
                 perf_counter() - started,
             )
-        finally:
-            source.connection.close()
-            destination.connection.close()
 
     def _copy(self, source: object, destination: object) -> list[tuple[str, int]]:
         try:

@@ -24,6 +24,19 @@ validates each destination row count, and commits once. The destination must be
 empty to avoid merging independent ledgers. Failure rolls back all copied rows;
 the SQLite source is read-only and is never deleted.
 
+### Runtime schema compatibility
+
+Normal runtime composition opens an existing database, reads the schema ledger,
+and requires version 17 before building repositories. An empty portfolio with
+this schema is valid. Database connection, read-only schema inspection, business
+writes, and explicit schema maintenance have separate entry points. This
+applies to the dashboard, CLI, Daily Report, and dry-runs on both backends.
+
+`pams db init` creates an empty schema and `pams db upgrade` advances an older
+schema through the existing migrations. Production schema operations require
+separate approval and a verified backup. `pams migrate` remains the data-copy
+workflow. Demo and test setup explicitly create their own schema and fixtures.
+
 ## Cloud automation boundary
 
 The production scheduler is deployment infrastructure rather than business

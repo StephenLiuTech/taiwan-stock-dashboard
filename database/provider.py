@@ -6,16 +6,40 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit, urlunsplit
 
+import psycopg
+
 from core.constants import PROJECT_ROOT
 from database.postgresql import (
+    DatabaseDependencyError,
     PostgreSQLConnection,
     initialize_postgresql_database,
     initialize_postgresql_schema,
 )
-from database.schema import initialize_schema
+from database.schema import SCHEMA_VERSION, initialize_schema
 from database.sqlite import SQLITE_URL_PREFIX, initialize_database
 
 DatabaseBackend = Literal["sqlite", "postgresql"]
+
+
+class DatabaseAccessError(ValueError):
+    """A safe diagnostic for an unavailable database."""
+
+    def __init__(self, reason: str, message: str) -> None:
+        self.reason = reason
+        super().__init__(f"{reason}: {message}")
+
+
+class SchemaValidationError(DatabaseAccessError):
+    """A runtime schema is missing, invalid, or incompatible."""
+
+    def __init__(self, reason: str, actual: int | None, advice: str) -> None:
+        self.actual = actual
+        self.required = SCHEMA_VERSION
+        super().__init__(
+            reason,
+            f"Schema version {actual if actual is not None else 'unknown'}; "
+            f"required version {SCHEMA_VERSION}. {advice}",
+        )
 
 
 @dataclass(frozen=True)
@@ -33,6 +57,102 @@ class DatabaseHandle:
             initialize_schema(self.connection)  # type: ignore[arg-type]
         else:
             initialize_postgresql_schema(self.connection)  # type: ignore[arg-type]
+
+    def schema_version(self) -> int:
+        """Read and validate metadata without modifying the connected database."""
+        try:
+            if self.backend == "sqlite":
+                tables = self.connection.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'table' "
+                    "AND name NOT GLOB 'sqlite_*'"
+                ).fetchall()
+            else:
+                tables = self.connection.execute(
+                    "SELECT tablename FROM pg_catalog.pg_tables "
+                    "WHERE schemaname = current_schema()"
+                ).fetchall()
+            names = {row[0] for row in tables}
+            if "schema_version" not in names:
+                if not names:
+                    raise SchemaValidationError(
+                        "schema_uninitialized",
+                        None,
+                        "Initialize the empty database with pams db init.",
+                    )
+                raise SchemaValidationError(
+                    "schema_version_missing",
+                    None,
+                    "Restore or investigate schema metadata before any upgrade.",
+                )
+            rows = self.connection.execute(
+                "SELECT version, applied_at FROM schema_version"
+            ).fetchall()
+        except (sqlite3.Error, psycopg.Error) as error:
+            if isinstance(error, psycopg.OperationalError):
+                raise DatabaseAccessError(
+                    "connection_failed",
+                    "Check the database service and connection settings.",
+                ) from None
+            raise SchemaValidationError(
+                "schema_metadata_invalid",
+                None,
+                "Inspect schema metadata and permissions using a verified backup.",
+            ) from None
+        if not rows:
+            raise SchemaValidationError(
+                "schema_version_missing",
+                None,
+                "The version ledger is empty. Investigate or restore metadata.",
+            )
+        versions = [row[0] for row in rows]
+        if (
+            any(type(version) is not int or version <= 0 for version in versions)
+            or len(versions) != len(set(versions))
+            or any(not isinstance(row[1], str) or not row[1].strip() for row in rows)
+        ):
+            raise SchemaValidationError(
+                "schema_metadata_invalid",
+                None,
+                "The version ledger is corrupt or ambiguous. Verify or restore it.",
+            )
+        return max(versions)
+
+    def validate_schema(self) -> int:
+        """Accept only the schema supported by this runtime."""
+        version = self.schema_version()
+        if version < SCHEMA_VERSION:
+            raise SchemaValidationError(
+                "schema_too_old",
+                version,
+                "Back up the database and use the explicitly approved pams db upgrade.",
+            )
+        if version > SCHEMA_VERSION:
+            raise SchemaValidationError(
+                "schema_too_new",
+                version,
+                "Use a compatible PAMS version. Downgrades are unsupported.",
+            )
+        return version
+
+    def manage_schema(self, *, upgrade: bool = False) -> int:
+        """Initialize an empty database or explicitly upgrade an older schema."""
+        try:
+            version = self.validate_schema()
+        except SchemaValidationError as error:
+            expected = "schema_too_old" if upgrade else "schema_uninitialized"
+            if error.reason != expected:
+                raise
+            try:
+                self.initialize_schema()
+                version = self.validate_schema()
+            except (sqlite3.Error, psycopg.Error, RuntimeError, ValueError) as failure:
+                self.connection.rollback()
+                raise DatabaseAccessError(
+                    "schema_change_failed",
+                    f"Schema operation failed ({type(failure).__name__}). "
+                    "Verify the target and backup before attempting recovery.",
+                ) from None
+        return version
 
     def exists(self) -> bool:
         return self.backend == "postgresql" or self.location.exists()
@@ -68,27 +188,47 @@ def redact_database_url(database_url: str) -> str:
     if parsed.port:
         hostname = f"{hostname}:{parsed.port}"
     netloc = f"{parsed.username}@{hostname}" if parsed.username else hostname
-    return urlunsplit(("postgresql", netloc, parsed.path, parsed.query, ""))
+    return urlunsplit(("postgresql", netloc, parsed.path, "", ""))
 
 
-def open_database(database_url: str) -> DatabaseHandle:
-    """Select and connect to SQLite or PostgreSQL from its URL scheme."""
+def open_database(database_url: str, *, create: bool = False) -> DatabaseHandle:
+    """Connect to a database. Only explicit initialization may create SQLite files."""
     if database_url.startswith(SQLITE_URL_PREFIX):
         path = resolve_sqlite_path(database_url)
+        if not create and not path.is_file():
+            raise DatabaseAccessError(
+                "database_not_found",
+                f"Database does not exist: {path}. Use pams db init for an empty "
+                "database or pams demo-data for isolated synthetic data.",
+            )
+        try:
+            connection = initialize_database(database_url, create=create)
+        except (sqlite3.Error, OSError):
+            raise DatabaseAccessError(
+                "connection_failed", "Check the SQLite path and filesystem permissions."
+            ) from None
         return DatabaseHandle(
-            database_url,
-            "sqlite",
-            initialize_database(database_url),
-            path,
-            f"sqlite:///{path.as_posix()}",
+            database_url, "sqlite", connection, path, f"sqlite:///{path.as_posix()}"
         )
     if database_url.startswith(("postgresql://", "postgres://")):
+        try:
+            display_url = redact_database_url(database_url)
+            connection = initialize_postgresql_database(database_url)
+        except (psycopg.Error, DatabaseDependencyError, ValueError) as error:
+            missing = getattr(error, "sqlstate", None) == "3D000" or (
+                'database "' in str(error) and '" does not exist' in str(error)
+            )
+            if missing:
+                raise DatabaseAccessError(
+                    "database_not_found",
+                    "The PostgreSQL database does not exist. Provision the intended database first.",
+                ) from None
+            raise DatabaseAccessError(
+                "connection_failed",
+                "Check the PostgreSQL service and connection settings.",
+            ) from None
         return DatabaseHandle(
-            database_url,
-            "postgresql",
-            initialize_postgresql_database(database_url),
-            Path("PostgreSQL"),
-            redact_database_url(database_url),
+            database_url, "postgresql", connection, Path("PostgreSQL"), display_url
         )
     raise ValueError("PAMS_DATABASE_URL must use sqlite:/// or postgresql://")
 

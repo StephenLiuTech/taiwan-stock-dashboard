@@ -212,8 +212,50 @@ CREATE INDEX IF NOT EXISTS ix_stock_net_equity_history_quality_date
 """
 
 
+def _execute_script(connection: sqlite3.Connection, script: str) -> None:
+    """Run the schema statements without sqlite3.executescript's implicit commit."""
+    statement = ""
+    for part in script.split(";"):
+        if not statement and not part.strip():
+            continue
+        statement += part + ";"
+        if sqlite3.complete_statement(statement):
+            connection.execute(statement)
+            statement = ""
+    if statement.strip():
+        raise ValueError("Incomplete SQLite schema statement")
+
+
 def initialize_schema(connection: sqlite3.Connection) -> None:
-    """Create the initial schema and record its version idempotently."""
+    """Initialize or upgrade SQLite in one transaction, including legacy rebuilds."""
+    foreign_keys = bool(connection.execute("PRAGMA foreign_keys").fetchone()[0])
+    connection.execute("PRAGMA foreign_keys = OFF")
+    try:
+        with connection:
+            if not connection.in_transaction:
+                connection.execute("BEGIN IMMEDIATE")
+            _initialize_schema(connection)
+            if (
+                foreign_keys
+                and connection.execute("PRAGMA foreign_key_check").fetchone()
+            ):
+                raise sqlite3.IntegrityError(
+                    "Schema operation would violate a foreign key"
+                )
+    finally:
+        if foreign_keys:
+            connection.execute("PRAGMA foreign_keys = ON")
+
+
+def _initialize_schema(connection: sqlite3.Connection) -> None:
+    version_table = connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_version'"
+    ).fetchone()
+    version = (
+        connection.execute("SELECT MAX(version) FROM schema_version").fetchone()[0]
+        if version_table is not None
+        else None
+    )
     existing_holdings = connection.execute(
         "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'holdings'"
     ).fetchone()
@@ -243,9 +285,17 @@ def initialize_schema(connection: sqlite3.Connection) -> None:
         }
         if "valuation_date" not in annual_columns:
             _migrate_annual_pnl_valuation_date(connection)
-    connection.executescript(INITIAL_SCHEMA)
+    _execute_script(connection, INITIAL_SCHEMA)
     _migrate_margin_financing_schema(connection)
-    _migrate_multi_symbol_margin_schema(connection)
+    if (version is not None and version < 16) or (
+        version is None and existing_holdings is not None
+    ):
+        _migrate_multi_symbol_margin_schema(connection)
+    connection.execute(
+        """CREATE UNIQUE INDEX IF NOT EXISTS ux_transactions_broker_order
+        ON transactions(market, trade_date, broker_order)
+        WHERE broker_order IS NOT NULL"""
+    )
     _migrate_transaction_gross_amount(connection)
     for version in range(1, SCHEMA_VERSION + 1):
         connection.execute(
@@ -253,7 +303,6 @@ def initialize_schema(connection: sqlite3.Connection) -> None:
             VALUES (?, datetime('now'))""",
             (version,),
         )
-    connection.commit()
 
 
 def _migrate_annual_pnl_valuation_date(connection: sqlite3.Connection) -> None:
@@ -271,9 +320,9 @@ def _migrate_annual_pnl_valuation_date(connection: sqlite3.Connection) -> None:
             "annual P/L valuation provenance cannot be resolved for "
             + ", ".join(unresolved)
         )
-    connection.executescript(
+    _execute_script(
+        connection,
         """
-        BEGIN;
         CREATE TABLE annual_pnl_snapshots_v12 (
             snapshot_date TEXT PRIMARY KEY, valuation_date TEXT NOT NULL,
             year INTEGER NOT NULL, reporting_currency TEXT NOT NULL,
@@ -296,8 +345,7 @@ def _migrate_annual_pnl_valuation_date(connection: sqlite3.Connection) -> None:
         ALTER TABLE annual_pnl_snapshots_v12 RENAME TO annual_pnl_snapshots;
         CREATE INDEX ix_annual_pnl_snapshots_year_date
             ON annual_pnl_snapshots(year, snapshot_date);
-        COMMIT;
-        """
+        """,
     )
 
 
@@ -329,12 +377,8 @@ def _migrate_multi_symbol_margin_schema(connection: sqlite3.Connection) -> None:
             WHERE notes LIKE ?""",
             ("Broker order %",),
         )
-    connection.execute(
-        """CREATE UNIQUE INDEX IF NOT EXISTS ux_transactions_broker_order
-        ON transactions(market, trade_date, broker_order)
-        WHERE broker_order IS NOT NULL"""
-    )
-    connection.executescript(
+    _execute_script(
+        connection,
         """
         CREATE TABLE IF NOT EXISTS margin_financing_positions (
             id TEXT PRIMARY KEY,
@@ -356,7 +400,7 @@ def _migrate_multi_symbol_margin_schema(connection: sqlite3.Connection) -> None:
             source_reference TEXT NOT NULL,
             PRIMARY KEY(symbol, market, effective_date)
         );
-        """
+        """,
     )
     principal_columns = {
         row[1]
@@ -472,13 +516,10 @@ def _migrate_transaction_gross_amount(connection: sqlite3.Connection) -> None:
 
 def _migrate_multi_currency_schema(connection: sqlite3.Connection) -> None:
     """Rebuild legacy holding/snapshot tables for schema version 7."""
-    connection.commit()
-    connection.execute("PRAGMA foreign_keys = OFF")
-    try:
-        connection.executescript(
-            """
-            BEGIN;
-            CREATE TABLE holdings_v7 (
+    _execute_script(
+        connection,
+        """
+                CREATE TABLE holdings_v7 (
                 id TEXT PRIMARY KEY, symbol TEXT NOT NULL, name TEXT NOT NULL,
                 market TEXT NOT NULL, currency TEXT NOT NULL, quantity TEXT NOT NULL,
                 average_cost TEXT NOT NULL, holding_type TEXT NOT NULL,
@@ -519,11 +560,5 @@ def _migrate_multi_currency_schema(connection: sqlite3.Connection) -> None:
             CREATE INDEX ix_holdings_symbol ON holdings(symbol);
             CREATE INDEX ix_position_snapshots_symbol_date
                 ON position_snapshots(symbol, snapshot_date DESC);
-            COMMIT;
-            """
-        )
-    except Exception:
-        connection.rollback()
-        raise
-    finally:
-        connection.execute("PRAGMA foreign_keys = ON")
+                """,
+    )

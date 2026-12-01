@@ -18,8 +18,11 @@ class HandleStub:
         self.connection = connection
         self.display_url = display_url
 
-    def initialize_schema(self) -> None:
-        return None
+    def validate_schema(self) -> int:
+        return SCHEMA_VERSION
+
+    def manage_schema(self) -> int:
+        return SCHEMA_VERSION
 
 
 class FailingConnection:

@@ -58,7 +58,49 @@ jobs:
         env:
           UV_PROJECT_ENVIRONMENT: ${{ runner.temp }}/pams-runtime
         run: |
-          uv sync --locked --no-dev --no-editable
-          uv run --no-sync python -I -c 'from importlib.metadata import version; import openpyxl; import pams.brokerage.csv_parser, pams.cli, pams.delivery.microsoft_graph, pams.delivery.resend; from config.yaml_loader import load_app_config, load_logging_config; load_app_config(); load_logging_config(); assert version("pams") == pams.__version__'
+          uv sync --locked --no-dev --no-editable --reinstall-package pams
+          uv run --no-sync python -I -c 'from importlib.metadata import version; import database.preflight, openpyxl; import pams.brokerage.csv_parser, pams.cli, pams.delivery.microsoft_graph, pams.delivery.resend; from config.yaml_loader import load_app_config, load_logging_config; load_app_config(); load_logging_config(); assert version("pams") == pams.__version__'
           uv run --no-sync python -I -m pams --version
           uv run --no-sync pams --version
+
+  postgresql-integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - name: Install locked Python 3.12 development environment
+        run: |
+          uv python install 3.12
+          uv lock --check
+          uv sync --locked --extra dev
+      - name: Run PostgreSQL integration and backup tests without skips
+        shell: bash
+        run: |
+          password=$(openssl rand -hex 32)
+          echo "::add-mask::$password"
+          export PAMS_TEST_POSTGRESQL_URL="postgresql://pams_test:$password@127.0.0.1:55432/pams_test"
+          export POSTGRES_PASSWORD="$password"
+          docker run --detach --name pams-test-postgresql \
+            --label org.pams.purpose=phase21-test --publish 127.0.0.1:55432:5432 \
+            --env POSTGRES_USER=pams_test --env POSTGRES_DB=pams_test \
+            --env POSTGRES_PASSWORD --env POSTGRES_HOST_AUTH_METHOD=scram-sha-256 \
+            postgres:17.12-bookworm@sha256:1eff563f6c868b9b433566e9f3cf6e5c79fbd3b95bf70ec7277d376cdbfc50d7
+          unset POSTGRES_PASSWORD
+          for attempt in {1..30}; do
+            if docker exec pams-test-postgresql pg_isready -h 127.0.0.1 -U pams_test -d pams_test; then
+              break
+            fi
+            sleep 2
+          done
+          docker exec pams-test-postgresql pg_isready -h 127.0.0.1 -U pams_test -d pams_test
+          uv run --no-sync python -m pytest -s --junitxml=postgresql-results.xml \
+            tests/test_postgresql_integration.py tests/test_postgresql_deployment.py \
+            tests/test_runtime_schema.py tests/test_deployment_preflight.py tests/test_database_migration.py
+          uv run --no-sync python -c 'import xml.etree.ElementTree as ET; root = ET.parse("postgresql-results.xml"); assert root.findall(".//testcase") and not root.findall(".//skipped"), "PostgreSQL acceptance must run without skips"'
+      - name: Remove the dedicated test database container and anonymous volume
+        if: always()
+        run: |
+          if [ "$(docker inspect --format '{{index .Config.Labels "org.pams.purpose"}}' pams-test-postgresql 2>/dev/null)" = phase21-test ]; then
+            docker rm -fv pams-test-postgresql
+          fi

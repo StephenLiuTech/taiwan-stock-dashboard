@@ -6,7 +6,6 @@ from pathlib import Path
 
 from config import get_settings
 from database.provider import open_database
-from database.schema import SCHEMA_VERSION
 from pams.application.margin_principal_correction import (
     MarginPrincipalCorrectionUseCase,
     approved_2027_request,
@@ -81,11 +80,7 @@ def main(argv: list[str] | None = None) -> int:
             target.connection.execute(
                 "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"
             )
-        version = target.connection.execute(
-            "SELECT MAX(version) FROM schema_version"
-        ).fetchone()[0]
-        if version != SCHEMA_VERSION:
-            raise ValueError(f"expected schema v{SCHEMA_VERSION}, found v{version}")
+        target.validate_schema()
         if args.dry_run:
             local = _sqlite_clone(target.connection)
             target.connection.rollback()

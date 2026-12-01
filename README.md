@@ -327,10 +327,6 @@ back, and the SQLite source is never deleted or modified.
 
 ## First run
 
-PAMS has no separate schema-initialization command. The easiest first run is
-the isolated demo workflow, which creates a fully initialized database with
-synthetic holdings, quotes, and snapshots:
-
 Create an isolated synthetic portfolio and launch the dashboard:
 
 ```bash
@@ -344,9 +340,29 @@ default it writes `data/pams_demo.db`.
 Demo quotes are deterministic fixtures marked `demo_fixture`. They are intended
 for software demonstration only, not investment decisions.
 
-For a new production-style local database, the existing write workflows
-initialize schema as needed. Read-only commands do not silently create missing
-databases; they return a controlled error with first-run guidance.
+For an empty SQLite database, initialize and inspect its schema explicitly:
+
+```bash
+python -m pams db init --database data/pams.db
+python -m pams db schema-status --database data/pams.db
+```
+
+For PostgreSQL, provision the database first, configure the target with
+`PAMS_DATABASE_URL`, and omit `--database`. Initialization creates an empty
+PAMS schema. Runtime commands require schema 17 and preserve normal business
+writes. They leave schema and seed data untouched, including during dry-runs.
+Schema errors include the observed version when available and recovery guidance.
+
+Use `python -m pams db upgrade` only for an existing older schema. Back up and
+validate recovery before any approved production upgrade. Verify the target
+with `db schema-status`, and independently approve the operation. An already
+current schema makes either maintenance command a no-op. The existing
+`pams migrate` command copies an initialized SQLite database into an empty
+PostgreSQL destination. Use `demo-data` for synthetic data, and follow each
+controlled correction's own preview, backup and apply workflow.
+
+See the [PostgreSQL deployment and recovery guide](docs/postgresql-deployment.md)
+for runtime roles, schema preflight, integration tests and restore verification.
 
 ## Dashboard
 

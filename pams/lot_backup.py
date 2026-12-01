@@ -33,9 +33,7 @@ def export() -> tuple[Path, int, int, str]:
     connection = target.connection
     try:
         connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        version = connection.execute(
-            "SELECT MAX(version) FROM schema_version"
-        ).fetchone()[0]
+        version = target.validate_schema()
         tables = [
             row[0]
             for row in connection.execute(

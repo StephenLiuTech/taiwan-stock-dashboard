@@ -216,11 +216,7 @@ def main(argv: list[str] | None = None) -> int:
             target.connection.execute(
                 "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"
             )
-            version = target.connection.execute(
-                "SELECT MAX(version) FROM schema_version"
-            ).fetchone()[0]
-            if version not in (14, SCHEMA_VERSION):
-                raise ValueError("Unexpected production schema version")
+            version = target.validate_schema()
             local = _sqlite_clone(target.connection)
             target.connection.rollback()
             try:
@@ -237,13 +233,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 0
         _verified_backup(args.backup, args.backup_sha256)
-        version = target.connection.execute(
-            "SELECT MAX(version) FROM schema_version"
-        ).fetchone()[0]
-        if version != SCHEMA_VERSION:
-            raise ValueError(
-                "Apply requires production schema v15; migration is separate"
-            )
+        target.validate_schema()
         target.connection.rollback()
         repos = create_repositories("postgresql", target.connection)
         plan = LotCorrectionUseCase(target.connection, repos).apply(
