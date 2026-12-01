@@ -37,10 +37,12 @@
 每個功能加入單元及適當的回歸測試，修正 bug 先建立能重現問題的測試。財務或 schema 變更依影響驗證邊界值、舊資料、原子回滾、重試冪等及歷史日期切點。測試預設離線且可重現，整合測試只使用明確核准的隔離服務。驗證程式碼時使用開發虛擬環境與 `pyproject.toml` 的工具設定。
 
 ```text
-python -m black --check .
-python -m ruff check .
-python -m pytest --basetemp=.pytest_tmp
-python -m compileall .
+uv lock --check
+uv sync --locked --extra dev
+uv run --no-sync python -m black --check .
+uv run --no-sync python -m ruff check .
+uv run --no-sync python -m pytest --basetemp=.pytest_tmp
+uv run --no-sync python -m compileall -q app.py config core database domain market_calendar market_data pams repositories services tests
 git diff --check
 ```
 
@@ -51,4 +53,6 @@ git diff --check
 - 開工前確認 repository、分支與 `git status`，從最新 `main` 建立短期工作分支。沿用 `CONTRIBUTING.md` 的分支類型與 Conventional Commit 格式。每項工作集中在一個分支，經驗證及 PR 審閱後合併，維持 `main` 可發布。
 - Commit、Push、建立或推送 tag 由使用者執行，依 `.agents/CODEX.md` 保留後續明確 repository 政策授權的例外。保留既有本機變更，避免覆寫未提交檔案或對共用分支 force push。
 - 換機前由使用者提交並推送工作分支，另一台先 fetch、確認乾淨狀態後接續。同一分支同一時間由一台裝置編輯；並行工作使用各自分支。未提交、stash 與未追蹤檔案留在原裝置。Mac mini 正式 checkout 只在獲准部署時同步到已審閱的 commit。
-- 兩平台各自建立開發 `.venv`，使用 `pyproject.toml` 支援的 Python（目前 `>=3.11,<3.13`），優先對齊 Python 次版本與依賴。共用程式用 `pathlib`、UTF-8 和可攜路徑。Windows 的虛擬環境執行檔位於 `.venv\Scripts`，macOS 位於 `.venv/bin`。LaunchAgent、shell 包裝及主機路徑維持在部署邊界。
+- 兩平台各自建立開發 `.venv`，統一使用 Python 3.12.x。版本規格為 `>=3.12,<3.13`，`.python-version` 選定 3.12 系列，實際修補版本以虛擬環境的 `python --version` 為準。Windows 的執行檔位於 `.venv\Scripts`，macOS 位於 `.venv/bin`。共用程式使用 `pathlib`、UTF-8 和可攜路徑，LaunchAgent 與主機路徑維持在部署邊界。
+- 依 [貢獻指南](CONTRIBUTING.md#python-and-dependencies)安裝 `pyproject.toml` 指定的 uv。開發使用 `uv sync --locked --extra dev`，經核准的正式環境使用 `uv sync --locked --no-dev --no-editable`。舊 pip 環境先在 DEV 建立新的虛擬環境並驗證。
+- 直接依賴在 `pyproject.toml` 修改，更新時用 `uv lock` 並一併審閱 `uv.lock`。平台特有相依使用 markers。CI 在 Linux、Windows、macOS 查驗 lock 漂移、執行測試並驗證非 editable 安裝。
