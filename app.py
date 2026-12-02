@@ -9,6 +9,7 @@ import streamlit as st
 
 from pams.composition import compose_operations
 from pams.dashboard import render_dashboard
+from pams.dashboard.system_information import render_system_information
 
 
 def parse_database_override(argv: Sequence[str] | None = None) -> Path | None:
@@ -22,8 +23,14 @@ def parse_database_override(argv: Sequence[str] | None = None) -> Path | None:
 def main(argv: Sequence[str] | None = None) -> None:
     """Compose application use cases and render the dashboard."""
     st.set_page_config(page_title="PAMS", page_icon="📊", layout="wide")
+    diagnostics = (None, None, None)
     try:
         with compose_operations(parse_database_override(argv)) as application:
+            diagnostics = (
+                application.environment,
+                application.database_backend,
+                application.database_schema_version,
+            )
             assert application.valuate_portfolio is not None
             assert application.analyze_portfolio is not None
             render_dashboard(
@@ -35,6 +42,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         st.caption("Personal Asset Management System")
         st.exception(error)
         traceback.print_exc()
+    render_system_information(Path(__file__).resolve().parent, *diagnostics)
 
 
 if __name__ == "__main__":
