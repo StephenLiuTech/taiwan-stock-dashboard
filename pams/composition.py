@@ -131,6 +131,9 @@ class ApplicationContext:
     bootstrap_import: BootstrapImportUseCase | None = None
     reconcile_broker: ReconcileBrokerUseCase | None = None
     import_broker: ImportBrokerUseCase | None = None
+    environment: str | None = None
+    database_backend: str | None = None
+    database_schema_version: int | None = None
 
 
 class _DryRunEmailTransport:
@@ -567,7 +570,7 @@ def _compose(
     database_path = database.location
     connection = database.connection
     try:
-        database.validate_schema()
+        schema_version = database.validate_schema()
         repositories = create_repositories(database.backend, connection)
         holdings = repositories.holdings
         liabilities = repositories.liabilities
@@ -829,6 +832,9 @@ def _compose(
         reconcile_broker = ReconcileBrokerUseCase(holdings, transaction_repository)
         yield ApplicationContext(
             connection=connection,
+            environment=settings.environment,
+            database_backend=database.backend,
+            database_schema_version=schema_version,
             repositories=repositories,
             engine=engine,
             database_path=database_path,

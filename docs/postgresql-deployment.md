@@ -115,3 +115,21 @@ Database restore is a separately approved recovery action, with verified
 backup coverage, restoration testing, a maintenance plan and financial
 reconciliation. A deployment agent must never automatically restore
 Production following an application health check failure.
+
+## Dashboard version information
+
+The sidebar's **System Information** shows the running checkout SHA or the
+first line of `release-git.txt` in an exported release. Database metadata
+comes from the connection already validated at startup. The update check
+uses the local Git installation and existing origin authentication. Results
+are cached for 15 minutes. **Check for Updates** refreshes that result.
+
+An exported release can use an existing trusted local Git checkout or bare
+mirror set via `PAMS_UPDATE_GIT_REPOSITORY`. Use a checkout whose origin points
+to the PAMS GitHub repository and whose object history includes the running
+release. Without one, the remote status is Unavailable. A check may fetch
+missing commit objects into that repository, with no ref, FETCH_HEAD, or
+worktree update. Keep the reference repository separate from the running
+release. Connection failure yields Offline. History that cannot prove an
+ancestor relationship yields Version mismatch. An available update is
+informational and requires separate deployment approval.
