@@ -2,6 +2,7 @@
 
 import re
 from dataclasses import dataclass
+from typing import Literal
 
 from database.provider import DatabaseAccessError, DatabaseHandle
 
@@ -148,6 +149,8 @@ DASHBOARD = dict.fromkeys(LEDGER_READS, "SELECT") | {
     "liability_principal_events": "SELECT INSERT",
     "margin_financing_positions": "SELECT INSERT UPDATE",
     "investment_cost_events": "SELECT INSERT",
+    "corporate_actions": "SELECT INSERT",
+    "watchlist": "SELECT INSERT UPDATE DELETE",
 }
 DAILY_REPORT = dict.fromkeys(
     LEDGER_READS | {"watchlist", "stock_net_equity_history"}, "SELECT"
@@ -162,6 +165,20 @@ DAILY_REPORT = dict.fromkeys(
     "dividend_events": "SELECT INSERT UPDATE",
     "report_deliveries": "SELECT INSERT UPDATE",
 }
+CHECKER = dict.fromkeys(
+    (
+        "schema_version",
+        "transactions",
+        "holdings",
+        "margin_financing_positions",
+        "liabilities",
+        "daily_snapshots",
+        "position_snapshots",
+        "annual_pnl_snapshots",
+        "report_deliveries",
+    ),
+    "SELECT",
+)
 ALL_TABLES = (
     set(COLUMNS)
     | set(DASHBOARD)
@@ -175,6 +192,7 @@ class RuntimeRoles:
     dashboard: str
     daily_report: str
     migration: str
+    rls_mode: Literal["disabled", "enabled", "forced"] = "enabled"
 
 
 def _normalized(sql: str) -> str:
@@ -276,6 +294,61 @@ def _metadata(handle: DatabaseHandle) -> tuple[dict, dict, dict, dict, dict]:
     return cols, primary, unique, foreign, definitions
 
 
+def _rls_issues(handle: DatabaseHandle, roles: RuntimeRoles, checker: str) -> list[str]:
+    conn = handle.connection
+    issues = []
+    enabled = roles.rls_mode != "disabled"
+    forced = roles.rls_mode == "forced"
+    for row in conn.execute(
+        """SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity
+           FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n
+             ON n.oid = c.relnamespace
+           WHERE n.nspname = current_schema() AND c.relkind IN ('r', 'p')
+           ORDER BY c.relname"""
+    ).fetchall():
+        table, actual_enabled, actual_forced = row[0], row[1], row[2]
+        if table in ALL_TABLES and (actual_enabled, actual_forced) != (enabled, forced):
+            issues.append(
+                f"{table}: RLS state {actual_enabled=}, {actual_forced=}; "
+                f"expected {roles.rls_mode}"
+            )
+    if not enabled:
+        return issues
+    policies = conn.execute(
+        """SELECT tablename, cmd, roles::text[], permissive, qual, with_check
+           FROM pg_catalog.pg_policies WHERE schemaname = current_schema()
+           ORDER BY tablename, policyname"""
+    ).fetchall()
+    for role, grants in (
+        (roles.dashboard, DASHBOARD),
+        (roles.daily_report, DAILY_REPORT),
+        (checker, CHECKER),
+    ):
+        expected = {(table, op) for table, ops in grants.items() for op in ops.split()}
+        configured = set()
+        for row in policies:
+            table, op, targets, kind, using, check = (row[i] for i in range(6))
+            if table not in ALL_TABLES or (
+                role not in targets and "public" not in targets
+            ):
+                continue
+            if targets != [role] or (table, op) not in expected or kind != "PERMISSIVE":
+                issues.append(f"{role}: unexpected RLS policy for {op} on {table}")
+                continue
+            if (table, op) in configured:
+                issues.append(f"{role}: duplicate RLS {op} policy on {table}")
+                continue
+            if (op != "INSERT" and using is None) or (
+                op in {"INSERT", "UPDATE"} and check is None
+            ):
+                issues.append(f"{role}: incomplete RLS expression for {op} on {table}")
+                continue
+            configured.add((table, op))
+        for table, op in sorted(expected - configured):
+            issues.append(f"{role}: missing RLS {op} policy on {table}")
+    return issues
+
+
 def _role_issues(handle: DatabaseHandle, roles: RuntimeRoles) -> list[str]:
     conn = handle.connection
     issues = []
@@ -287,7 +360,7 @@ def _role_issues(handle: DatabaseHandle, roles: RuntimeRoles) -> list[str]:
     for role, grants in (
         (roles.dashboard, DASHBOARD),
         (roles.daily_report, DAILY_REPORT),
-        (checker, {"schema_version": "SELECT"}),
+        (checker, CHECKER),
     ):
         row = conn.execute(
             """
@@ -374,7 +447,7 @@ def _role_issues(handle: DatabaseHandle, roles: RuntimeRoles) -> list[str]:
         (roles.migration,),
     ).fetchone()[0]:
         issues.append(f"Missing migration role: {roles.migration}")
-    return issues
+    return issues + _rls_issues(handle, roles, checker)
 
 
 def validate_deployment(
