@@ -1670,6 +1670,31 @@ class SQLiteWatchlistRepository:
         if self.auto_commit:
             self.connection.commit()
 
+    def update(self, item: WatchlistItem) -> WatchlistItem | None:
+        # The four SQL fragments are fixed. None means the caller omitted a field.
+        fields = (
+            ("display_name = ?", item.display_name),
+            ("target_price = ?", item.target_price),
+            ("buy_below_price = ?", item.buy_below_price),
+            ("notes = ?", item.notes),
+        )
+        updates = [
+            (assignment, str(value))
+            for assignment, value in fields
+            if value is not None
+        ]
+        if not updates:
+            return self.get(item.symbol, item.market.value)
+        assignments, values = zip(*updates, strict=True)
+        row = self.connection.execute(
+            f"UPDATE watchlist SET {', '.join(assignments)} "
+            "WHERE symbol = ? AND market = ? RETURNING *",
+            (*values, item.symbol, item.market.value),
+        ).fetchone()
+        if self.auto_commit:
+            self.connection.commit()
+        return self._from_row(row) if row else None
+
     def remove(self, symbol: str, market: str | None = None) -> bool:
         query = "DELETE FROM watchlist WHERE symbol = ?"
         parameters: tuple[str, ...] = (symbol.strip().upper(),)

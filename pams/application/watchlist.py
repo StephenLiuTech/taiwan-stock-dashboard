@@ -56,6 +56,38 @@ class WatchlistUseCase:
         self.watchlist.add(item)
         return self._view(item)
 
+    def update(
+        self,
+        symbol: str,
+        *,
+        display_name: str | None = None,
+        target_price: Decimal | None = None,
+        buy_below_price: Decimal | None = None,
+        notes: str | None = None,
+    ) -> WatchlistView:
+        if all(
+            value is None
+            for value in (display_name, target_price, buy_below_price, notes)
+        ):
+            raise WatchlistError("Provide at least one field to update")
+        existing = self.watchlist.get(symbol.strip().upper())
+        if existing is not None:
+            updated = self.watchlist.update(
+                WatchlistItem(
+                    symbol=existing.symbol,
+                    market=existing.market,
+                    display_name=display_name,
+                    target_price=target_price,
+                    buy_below_price=buy_below_price,
+                    notes=notes,
+                )
+            )
+            if updated is not None:
+                return self._view(updated)
+        raise WatchlistItemNotFoundError(
+            f"Watchlist entry not found for {symbol.strip().upper()}"
+        )
+
     def list(self) -> tuple[WatchlistView, ...]:
         return tuple(self._view(item) for item in self.watchlist.list_all())
 

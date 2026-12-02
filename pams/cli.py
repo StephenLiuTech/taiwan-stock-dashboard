@@ -179,6 +179,12 @@ def build_parser() -> argparse.ArgumentParser:
     preflight.add_argument("--dashboard-role")
     preflight.add_argument("--daily-report-role")
     preflight.add_argument("--migration-role")
+    preflight.add_argument(
+        "--rls-mode",
+        choices=("enabled", "forced", "disabled"),
+        default="enabled",
+        help="expected PostgreSQL RLS configuration (default: enabled)",
+    )
     fx = commands.add_parser("fx", help="manage persisted foreign-exchange rates")
     fx_commands = fx.add_subparsers(dest="fx_command", required=True)
     fx_backfill = fx_commands.add_parser(
@@ -382,12 +388,17 @@ def build_parser() -> argparse.ArgumentParser:
     watchlist_add.add_argument(
         "--market", required=True, choices=("TWSE", "TPEX", "US")
     )
-    watchlist_add.add_argument("--name")
-    watchlist_add.add_argument("--target-price", type=parse_decimal)
-    watchlist_add.add_argument("--buy-below", type=parse_decimal)
-    watchlist_add.add_argument("--notes")
-    watchlist_add.add_argument("--database", type=Path)
-    watchlist_add.add_argument("--verbose", action="store_true")
+    watchlist_update = watchlist_commands.add_parser(
+        "update", help="update one instrument"
+    )
+    watchlist_update.add_argument("symbol")
+    for command in (watchlist_add, watchlist_update):
+        command.add_argument("--name")
+        command.add_argument("--target-price", type=parse_decimal)
+        command.add_argument("--buy-below", type=parse_decimal)
+        command.add_argument("--notes")
+        command.add_argument("--database", type=Path)
+        command.add_argument("--verbose", action="store_true")
     for command_name in ("list", "show", "remove"):
         command = watchlist_commands.add_parser(command_name)
         if command_name != "list":
@@ -600,7 +611,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                         raise ValueError(
                             "Supply all three PostgreSQL role names together"
                         )
-                    roles = RuntimeRoles(*names) if all(names) else None
+                    roles = (
+                        RuntimeRoles(*names, rls_mode=arguments.rls_mode)
+                        if all(names)
+                        else None
+                    )
                     if database.backend == "postgresql":
                         database.connection.execute("BEGIN READ ONLY")
                     else:
@@ -729,7 +744,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             or arguments.command == "corporate-action"
             or (
                 arguments.command == "watchlist"
-                and arguments.watchlist_command in {"add", "remove"}
+                and arguments.watchlist_command in {"add", "update", "remove"}
             )
             or (
                 arguments.command == "dividend"
@@ -1000,6 +1015,15 @@ def main(argv: Sequence[str] | None = None) -> int:
                     item = application.watchlist.add(
                         arguments.symbol,
                         arguments.market,
+                        display_name=arguments.name,
+                        target_price=arguments.target_price,
+                        buy_below_price=arguments.buy_below,
+                        notes=arguments.notes,
+                    )
+                    print(_format_watchlist((item,)))
+                elif arguments.watchlist_command == "update":
+                    item = application.watchlist.update(
+                        arguments.symbol,
                         display_name=arguments.name,
                         target_price=arguments.target_price,
                         buy_below_price=arguments.buy_below,
