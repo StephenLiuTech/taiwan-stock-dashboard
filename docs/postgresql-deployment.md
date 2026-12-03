@@ -133,3 +133,95 @@ worktree update. Keep the reference repository separate from the running
 release. Connection failure yields Offline. History that cannot prove an
 ancestor relationship yields Version mismatch. An available update is
 informational and requires separate deployment approval.
+
+## Operator-invoked production updates
+
+Run the tools from a trusted PAMS Git checkout. They are ordinary commands
+with no background job. They require Python 3.12, Git, uv at the version
+required by the target project, and an authenticated GitHub CLI for Update.
+Use the GitHub account already used for the repository. No extra token is
+required. Check and Status leave the active Launchers untouched. Check can
+download missing Git objects into the reference repository without moving
+branches or touching its worktree.
+
+### Mac mini
+
+```sh
+./scripts/update-production.sh Status
+./scripts/update-production.sh Check
+./scripts/update-production.sh Update
+./scripts/update-production.sh Rollback
+```
+
+Run as the account that owns the current LaunchAgents. If uv is outside PATH,
+pass `--uv /absolute/path/to/uv`. If Python is outside PATH, set
+`PAMS_TOOL_PYTHON` to the absolute Python 3.12 executable. The tool recognizes
+the existing exported release, shared external dotenv loader and report
+wrapper. It creates a new release under the existing private PAMS control
+directory. Both LaunchAgent labels, the 8501 health endpoint, the 16:00
+calendar interval, external configuration and log destinations are reused.
+The tool refuses a switch or rollback during 15:30–17:00 Asia/Taipei or when
+the report job is active. The previous verified release is kept. Before the
+first tool-managed deployment, Rollback can use the existing Mac release
+control directory's prior LaunchAgent backup if its layout is compatible.
+
+### Windows
+
+```powershell
+.\scripts\update-production.ps1 Status
+.\scripts\update-production.ps1 Check
+.\scripts\update-production.ps1 Update
+.\scripts\update-production.ps1 Rollback
+```
+
+The Windows adapter works with the existing deployment directory and its
+`start-production.ps1` and `stop-production.ps1` commands. It needs a small
+local `update-layout.json` contract under `C:\Projects\PAMS\deployment`.
+Keep the existing ACL on that directory. The contract contains path metadata
+only. For example:
+
+```json
+{"release_pointer":"current-release.txt","production_env":"C:/Projects/PAMS/deployment/production.env","port":8501,"pid_file":"production.pid","attestation":"runtime-attestation.json","start_script":"start-production.ps1","stop_script":"stop-production.ps1"}
+```
+
+The pointer file is a single UTF-8 line containing the absolute active
+release directory. Use the one-time templates under
+`scripts/windows-launcher/` to integrate an existing control directory. The
+start script must read that pointer,
+load the same external dotenv used for schema validation, and start
+Streamlit with absolute release-venv Python and app.py paths on loopback
+8501 by default. A separate port may be configured for isolated validation.
+The updater binds health and process verification to that configured port,
+the PID file, and the Runtime attestation so an unrelated listener cannot
+pass validation. The existing stop script must be safe when the Dashboard is already
+stopped, including after a failed activation. Existing start/stop/status
+command invocations stay the same. The tool checks the live 8501 process
+against the pointer and attestation before making any switch. On Windows it
+invokes only those protected local scripts with process-scoped
+`ExecutionPolicy Bypass`; it does not change machine or user policy. This contract must
+first be verified on Windows with a synthetic deployment directory. The
+installed Windows launchers were not inspected or modified from Mac DEV.
+A launcher that embeds a fixed release path requires one-time integration
+before this updater can operate. The tool does not alter global Python or
+the original OneDrive repository.
+
+### Update and recovery gates
+
+Update verifies the current release, the latest main SHA, successful CI for
+the exact SHA, and ancestry. It refuses database module, SQL, and recognized
+initialization/DDL changes. A new Runtime is built with `uv sync --locked`
+and validated against synthetic SQLite before any launcher is changed. The
+candidate then checks schema 17 using the existing external PostgreSQL
+configuration in a READ ONLY transaction. Normal changes to business rows
+do not influence this check. No database restore is part of rollback.
+
+The private `deployment-state.json` records current and previous releases,
+timestamp, result and previous launcher or pointer contents. On activation
+failure, the same launchers restore the previous configuration and verify
+health and active SHA. Repeated manual rollback swaps the recorded pair.
+If automatic recovery cannot be verified, retain
+`deployment-recovery.json` and restore the saved launcher state with the
+existing platform tools before retrying. A stale `.update.lock` after
+process interruption requires confirming the updater is stopped and recovery
+is complete before clearing the lock. Releases are retained without automatic
+deletion. Do not expose the production control directory or its files.

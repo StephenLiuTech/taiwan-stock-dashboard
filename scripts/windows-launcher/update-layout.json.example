@@ -1,0 +1,9 @@
+{
+  "release_pointer": "current-release.txt",
+  "production_env": "C:/Projects/PAMS/deployment/production.env",
+  "port": 8501,
+  "pid_file": "production.pid",
+  "attestation": "runtime-attestation.json",
+  "start_script": "start-production.ps1",
+  "stop_script": "stop-production.ps1"
+}
