@@ -64,6 +64,29 @@ def checked(
     return result.stdout
 
 
+def quiet_checked(
+    *args: str,
+    cwd: Path | None = None,
+    timeout: int = 30,
+    env: dict[str, str] | None = None,
+) -> None:
+    try:
+        result = subprocess.run(
+            args,
+            cwd=cwd,
+            env=env,
+            timeout=timeout,
+            check=False,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        raise UpdateError(f"{Path(args[0]).name} unavailable or timed out") from None
+    if result.returncode:
+        raise UpdateError(f"{Path(args[0]).name} command failed")
+
+
 def atomic_write(path: Path, value: bytes) -> None:
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as out:
         pending = Path(out.name)
@@ -76,11 +99,25 @@ def atomic_write(path: Path, value: bytes) -> None:
 
 
 def release_sha(root: Path) -> str:
-    with (root / "release-git.txt").open(encoding="ascii") as source:
-        sha = source.readline(42).strip()
-    if not SHA.fullmatch(sha):
+    metadata = root / "release-git.txt"
+    exported: str | None = None
+    checkout: str | None = None
+    if metadata.is_file():
+        with metadata.open(encoding="ascii") as source:
+            exported = source.readline(42).strip()
+        if not SHA.fullmatch(exported):
+            raise UpdateError("Release SHA unavailable")
+    if (root / ".git").exists():
+        result = invoke("git", "-C", str(root), "rev-parse", "HEAD")
+        candidate = result.stdout.decode(errors="replace").strip()
+        if result.returncode or not SHA.fullmatch(candidate):
+            raise UpdateError("Release Git checkout is invalid")
+        checkout = candidate
+    if exported and checkout and exported != checkout:
+        raise UpdateError("Release Git metadata mismatch")
+    if not (checkout or exported):
         raise UpdateError("Release SHA unavailable")
-    return sha
+    return checkout or exported  # type: ignore[return-value]
 
 
 def python_for(root: Path) -> Path:
@@ -89,11 +126,11 @@ def python_for(root: Path) -> Path:
     )
 
 
-def verify_health(attempts: int = 20) -> None:
+def verify_health(port: int = 8501, attempts: int = 20) -> None:
     for _ in range(attempts):
         try:
             with urllib.request.urlopen(
-                "http://127.0.0.1:8501/_stcore/health", timeout=2
+                f"http://127.0.0.1:{port}/_stcore/health", timeout=2
             ) as response:
                 if response.read() == b"ok":
                     return
@@ -263,9 +300,30 @@ class Windows:
             )
         self.layout = json.loads(descriptor.read_text(encoding="utf-8"))
         self.pointer = control / self.layout["release_pointer"]
+        self.port = int(self.layout.get("port", 8501))
+        self.pid_file = control / self.layout.get("pid_file", "production.pid")
+        self.attestation = control / self.layout.get(
+            "attestation", "runtime-attestation.json"
+        )
+        self.start_script = control / self.layout.get(
+            "start_script", "start-production.ps1"
+        )
+        self.stop_script = control / self.layout.get(
+            "stop_script", "stop-production.ps1"
+        )
         if (
             self.pointer.parent.resolve() != control.resolve()
             or self.pointer.is_symlink()
+            or not 1 <= self.port <= 65535
+            or any(
+                path.parent.resolve() != control.resolve()
+                for path in (
+                    self.pid_file,
+                    self.attestation,
+                    self.start_script,
+                    self.stop_script,
+                )
+            )
         ):
             raise UpdateError("Invalid Windows release pointer")
 
@@ -281,22 +339,40 @@ class Windows:
 
     def current(self) -> Release:
         root = Path(self.pointer.read_text(encoding="utf-8").strip())
+        release = Release.read(root)
+        try:
+            expected_pid = int(self.pid_file.read_text(encoding="ascii").strip())
+            attestation = json.loads(self.attestation.read_text(encoding="utf-8"))
+        except (OSError, ValueError, KeyError, json.JSONDecodeError):
+            raise UpdateError("Windows Runtime attestation is invalid") from None
         command = (
-            "$listener = @(Get-NetTCPConnection -LocalAddress 127.0.0.1 -LocalPort 8501 "
+            f"$listener = @(Get-NetTCPConnection -LocalAddress 127.0.0.1 -LocalPort {self.port} "
             "-State Listen -ErrorAction Stop); if ($listener.Count -ne 1) { exit 1 }; "
+            "$listener[0].OwningProcess; "
             "(Get-CimInstance Win32_Process -Filter ('ProcessId=' + $listener[0].OwningProcess)).CommandLine"
         )
-        live = checked(
-            "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command
+        lines = (
+            checked(
+                "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command
+            )
+            .decode(errors="replace")
+            .splitlines()
         )
         if (
-            str(python_for(root)).casefold().encode() not in live.lower()
-            or str(root / "app.py").casefold().encode() not in live.lower()
+            len(lines) < 2
+            or int(lines[0]) != expected_pid
+            or "-m streamlit run" not in " ".join(lines[1:]).casefold()
+            or str(root / "app.py").casefold() not in " ".join(lines[1:]).casefold()
+            or attestation.get("commit") != release.sha
+            or Path(attestation.get("release", "")).resolve() != root.resolve()
+            or Path(attestation.get("python_executable", "")).resolve()
+            != python_for(root).resolve()
+            or int(attestation.get("port", -1)) != self.port
         ):
             raise UpdateError(
-                "Windows listener does not match release pointer and absolute launcher paths"
+                "Windows listener does not match release pointer and Runtime attestation"
             )
-        return Release.read(root)
+        return release
 
     def candidate(self, source: Release, target: Release) -> dict[Path, bytes]:
         if source == target:
@@ -304,21 +380,25 @@ class Windows:
         return {self.pointer: (target.path + "\n").encode("utf-8")}
 
     def activate(self, files: dict[Path, bytes]) -> None:
-        checked(
+        quiet_checked(
             "powershell.exe",
             "-NoProfile",
             "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
             "-File",
-            str(self.control / "stop-production.ps1"),
+            str(self.stop_script),
             cwd=self.control,
         )
         atomic_write(self.pointer, files[self.pointer])
-        checked(
+        quiet_checked(
             "powershell.exe",
             "-NoProfile",
             "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
             "-File",
-            str(self.control / "start-production.ps1"),
+            str(self.start_script),
             cwd=self.control,
         )
 
@@ -657,14 +737,14 @@ def process(
     atomic_write(recovery, json.dumps(record).encode())
     try:
         platform.activate(files)
-        verify_health()
+        verify_health(platform.port if isinstance(platform, Windows) else 8501)
         if platform.current() != target:
             raise UpdateError("Live Runtime verification failed")
         atomic_write(state, json.dumps(record).encode())
     except (Exception, KeyboardInterrupt):
         try:
             platform.activate(old_files)
-            verify_health()
+            verify_health(platform.port if isinstance(platform, Windows) else 8501)
             if platform.current() != current:
                 raise UpdateError("Rollback live verification failed")
         except (Exception, KeyboardInterrupt):

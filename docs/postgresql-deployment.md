@@ -181,17 +181,24 @@ Keep the existing ACL on that directory. The contract contains path metadata
 only. For example:
 
 ```json
-{"release_pointer":"current-release.txt","production_env":"C:/Projects/PAMS/deployment/production.env"}
+{"release_pointer":"current-release.txt","production_env":"C:/Projects/PAMS/deployment/production.env","port":8501,"pid_file":"production.pid","attestation":"runtime-attestation.json","start_script":"start-production.ps1","stop_script":"stop-production.ps1"}
 ```
 
 The pointer file is a single UTF-8 line containing the absolute active
-release directory. The existing start script must read that pointer,
+release directory. Use the one-time templates under
+`scripts/windows-launcher/` to integrate an existing control directory. The
+start script must read that pointer,
 load the same external dotenv used for schema validation, and start
 Streamlit with absolute release-venv Python and app.py paths on loopback
-8501. The existing stop script must be safe when the Dashboard is already
+8501 by default. A separate port may be configured for isolated validation.
+The updater binds health and process verification to that configured port,
+the PID file, and the Runtime attestation so an unrelated listener cannot
+pass validation. The existing stop script must be safe when the Dashboard is already
 stopped, including after a failed activation. Existing start/stop/status
 command invocations stay the same. The tool checks the live 8501 process
-against both absolute paths before making any switch. This contract must
+against the pointer and attestation before making any switch. On Windows it
+invokes only those protected local scripts with process-scoped
+`ExecutionPolicy Bypass`; it does not change machine or user policy. This contract must
 first be verified on Windows with a synthetic deployment directory. The
 installed Windows launchers were not inspected or modified from Mac DEV.
 A launcher that embeds a fixed release path requires one-time integration

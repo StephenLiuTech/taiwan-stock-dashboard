@@ -75,7 +75,7 @@ def deployment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple:
     remote = Remote(new.sha)
     monkeypatch.setattr(update, "install_release", lambda *_: new)
     monkeypatch.setattr(update, "database_check", lambda *_: None)
-    monkeypatch.setattr(update, "verify_health", lambda: None)
+    monkeypatch.setattr(update, "verify_health", lambda _port=8501: None)
     return launcher, remote, old, new
 
 
@@ -129,7 +129,7 @@ def test_failed_switch_restores_previous(
 ) -> None:
     launcher, remote, old, new = deployment
 
-    def health() -> None:
+    def health(_port: int = 8501) -> None:
         if launcher.current() == new:
             raise update.UpdateError("simulated service failure")
 
@@ -177,6 +177,44 @@ def test_commands_do_not_expose_stdout_or_stderr(
     assert str(failure.value) == "git command failed"
 
 
+def test_release_metadata_supports_checkout_and_export(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sha = "a" * 40
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    (checkout / ".git").mkdir()
+    monkeypatch.setattr(
+        update,
+        "invoke",
+        lambda *args, **kwargs: subprocess.CompletedProcess(args, 0, sha.encode(), b""),
+    )
+    assert update.Release.read(checkout).sha == sha
+
+    exported = tmp_path / "exported"
+    exported.mkdir()
+    (exported / "release-git.txt").write_text(sha + "\n", encoding="ascii")
+    assert update.Release.read(exported).sha == sha
+
+
+def test_release_metadata_mismatch_is_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "release"
+    root.mkdir()
+    (root / ".git").mkdir()
+    (root / "release-git.txt").write_text("a" * 40 + "\n", encoding="ascii")
+    monkeypatch.setattr(
+        update,
+        "invoke",
+        lambda *args, **kwargs: subprocess.CompletedProcess(
+            args, 0, ("b" * 40).encode(), b""
+        ),
+    )
+    with pytest.raises(update.UpdateError, match="metadata mismatch"):
+        update.Release.read(root)
+
+
 def test_mac_guard_rejects_running_report(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -207,6 +245,7 @@ def test_windows_pointer_uses_existing_start_and_stop(
             {
                 "release_pointer": pointer.name,
                 "production_env": str(tmp_path / "external.env"),
+                "port": 18503,
             }
         ),
         encoding="utf-8",
@@ -215,13 +254,21 @@ def test_windows_pointer_uses_existing_start_and_stop(
 
     def command(*args: str, cwd: Path) -> bytes:
         assert cwd == tmp_path
+        assert args[1:6] == (
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+        )
         events.append(
             (Path(args[-1]).name, pointer.read_text(encoding="utf-8").strip())
         )
         return b""
 
-    monkeypatch.setattr(update, "checked", command)
+    monkeypatch.setattr(update, "quiet_checked", command)
     windows = update.Windows(tmp_path)
+    assert windows.port == 18503
     previous = update.Release("a" * 40, "previous")
     new = update.Release("b" * 40, "candidate")
     backup = windows.snapshot()
@@ -233,3 +280,44 @@ def test_windows_pointer_uses_existing_start_and_stop(
         ("stop-production.ps1", "candidate"),
         ("start-production.ps1", "previous"),
     ]
+
+
+def test_windows_current_uses_port_pid_and_attestation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sha = "a" * 40
+    release = tmp_path / "release with spaces"
+    release.mkdir()
+    (release / "release-git.txt").write_text(sha + "\n", encoding="ascii")
+    pointer = tmp_path / "current-release.txt"
+    pointer.write_text(str(release) + "\n", encoding="utf-8")
+    (tmp_path / "production.pid").write_text("4321\n", encoding="ascii")
+    (tmp_path / "runtime-attestation.json").write_text(
+        json.dumps(
+            {
+                "commit": sha,
+                "release": str(release),
+                "python_executable": str(update.python_for(release)),
+                "port": 18503,
+            }
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / "update-layout.json").write_text(
+        json.dumps(
+            {
+                "release_pointer": pointer.name,
+                "production_env": str(tmp_path / "external.env"),
+                "port": 18503,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    def command(*args: str, **kwargs: object) -> bytes:
+        assert "18503" in args[-1]
+        return f"4321\npython -m streamlit run {release / 'app.py'}\n".encode()
+
+    monkeypatch.setattr(update, "checked", command)
+    windows = update.Windows(tmp_path)
+    assert windows.current() == update.Release(sha, str(release))
