@@ -26,6 +26,7 @@ JOBS = {
 }
 LABELS = ("com.stephen.pams", "com.stephen.pams-daily-report")
 SHA = re.compile(r"[0-9a-f]{40}")
+WINDOWS = os.name == "nt"
 
 
 class UpdateError(Exception):
@@ -591,8 +592,36 @@ def clean_env() -> dict[str, str]:
     }
 
 
+def configure_windows_release_acl(root: Path, permission: str) -> None:
+    """Protect a release root without touching uv hard-linked package files."""
+    if not WINDOWS:
+        return
+    identity = checked("whoami.exe", "/user", "/fo", "csv", "/nh").decode(
+        errors="replace"
+    )
+    match = re.search(r"S-1-5(?:-\d+)+", identity)
+    if not match or permission not in {"F", "RX"}:
+        raise UpdateError("Windows release ACL identity is unavailable")
+    grants = (
+        "*S-1-5-18:(OI)(CI)F",
+        "*S-1-5-32-544:(OI)(CI)F",
+        f"*{match.group()}:(OI)(CI){permission}",
+    )
+    try:
+        checked(
+            "icacls.exe",
+            str(root),
+            "/inheritance:r",
+            "/grant:r",
+            *grants,
+        )
+    except UpdateError:
+        raise UpdateError("Windows release ACL initialization failed") from None
+
+
 def install_release(github: GitHub, control: Path, sha: str, uv: str) -> Release:
     root = Path(tempfile.mkdtemp(prefix=f"release-{sha[:8]}-", dir=control))
+    configure_windows_release_acl(root, "F")
     with zipfile.ZipFile(
         io.BytesIO(github.git("archive", "--format=zip", sha))
     ) as archive:
@@ -601,6 +630,10 @@ def install_release(github: GitHub, control: Path, sha: str, uv: str) -> Release
     (root / "release-git.txt").write_text(f"{sha}\n{tree}\n", encoding="ascii")
     env = clean_env()
     env["UV_PROJECT_ENVIRONMENT"] = str(root / ".venv")
+    if WINDOWS:
+        # uv hard links share one Windows security descriptor with its cache and
+        # other releases. Copies keep release ACLs isolated.
+        env["UV_LINK_MODE"] = "copy"
     try:
         checked(
             uv,
@@ -636,6 +669,7 @@ def install_release(github: GitHub, control: Path, sha: str, uv: str) -> Release
             raise UpdateError(
                 "Candidate synthetic Dashboard smoke test failed"
             ) from None
+    configure_windows_release_acl(root, "RX")
     return Release.read(root)
 
 
