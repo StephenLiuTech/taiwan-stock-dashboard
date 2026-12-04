@@ -10,7 +10,7 @@ from decimal import Decimal
 from pathlib import Path
 from secrets import token_hex
 from time import perf_counter
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import unquote, urlsplit, urlunsplit
 from uuid import uuid4
 
 import psycopg
@@ -35,6 +35,7 @@ from pams.composition import (
     compose_daily_report,
     compose_ledger_operations,
 )
+from scripts import database_backup
 from services import TransactionEngine
 from tests.test_postgresql_integration import (
     POSTGRESQL_URL,
@@ -393,24 +394,35 @@ def test_postgresql_logical_backup_and_restore(
             app.update_portfolio.execute(WHEN)
         expected = _financial_state(postgresql_url, monkeypatch)
         assert expected[1][0][1:3] == (Decimal("90.125"), Decimal("1.25"))
-        archive = tmp_path / "synthetic.dump"
+        target = urlsplit(postgresql_url)
+
+        class LocalTools(database_backup.Tools):
+            def write(
+                self, destination: Path, conn: dict, snapshot: str, tables: list[str]
+            ) -> None:
+                # The client inside the same isolated container sees its internal port.
+                super().write(destination, {**conn, "port": 5432}, snapshot, tables)
+
+        tools = LocalTools(docker("-i", container), docker("-i", container))
         start = perf_counter()
-        with archive.open("wb") as output:
-            subprocess.run(
-                docker(
-                    container,
-                    "pg_dump",
-                    "-U",
-                    "pams_test",
-                    "-Fc",
-                    "--no-owner",
-                    "--no-acl",
-                    "-d",
-                    urlsplit(postgresql_url).path[1:],
-                ),
-                stdout=output,
-                check=True,
-            )
+        folder = database_backup.create_backup(
+            tmp_path,
+            dict(
+                host="127.0.0.1",
+                port=target.port,
+                dbname=target.path[1:],
+                user="pams_test",
+                password=unquote(target.password),
+            ),
+            tools,
+        )
+        archive = folder / database_backup.ARCHIVE
+        manifest = database_backup.validated(folder)
+        assert manifest["table_count"] == 21 and manifest["schema_version"] == 17
+        assert manifest["transaction_count"] == 2
+        assert manifest["latest_daily_snapshot"] == WHEN.isoformat()
+        assert manifest["latest_annual_pnl_snapshot"] == WHEN.isoformat()
+        assert manifest["sha256"] == database_backup.digest(archive)
         dump_seconds = perf_counter() - start
         with isolated_postgresql_database() as restored:
             start = perf_counter()

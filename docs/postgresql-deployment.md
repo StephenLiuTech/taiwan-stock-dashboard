@@ -225,3 +225,78 @@ existing platform tools before retrying. A stale `.update.lock` after
 process interruption requires confirming the updater is stopped and recovery
 is complete before clearing the lock. Releases are retained without automatic
 deletion. Do not expose the production control directory or its files.
+
+## Daily Mac mini PostgreSQL backup
+
+The backup job uses the active Dashboard release's locked Python and
+protected external configuration. It requires the existing Docker Desktop
+and pinned PostgreSQL 17.12 image, used as disposable command clients.
+It does not depend on the test database container. The Supabase Session
+Pooler connection uses TLS and an exported repeatable-read, read-only
+snapshot. The dump includes the 21 PAMS tables with data, schema, indexes and
+constraints. A private catalog sidecar records owners, ACLs, RLS flags,
+policies and default ACLs. A validated archive is still an application
+backup. Managed Supabase project recovery is a separate procedure.
+
+Each backup moves into the private store after TOC, full offline decoding
+and SHA-256 validation. The store retains daily archives for the recent
+30 calendar days and the newest valid archive per month for the latest
+12 calendar months. Older files outside this managed store and invalid
+archives are preserved. A failed backup does not run retention. The job
+shares the updater lock and waits at most 15 minutes for an active report
+or deployment, checking every five minutes. Failures emit a fixed-text
+alert through the configured mail transport at most once per Taipei day.
+A delivery attempt with an ambiguous result is not automatically retried.
+The job never attaches archive data or sends a Daily Report.
+
+### Installation after approval
+
+First merge and deploy a release containing the backup scripts using the
+existing updater. Confirm the Mac system time zone is Asia/Taipei
+(`env -u TZ /bin/date '+%Z %z'` should show UTC+08:00). Launchd's calendar follows
+the host time zone. Keep Docker Desktop available in the logged-in user
+session and confirm the pinned image from `database_backup.py` is local.
+From the approved checkout, the one-time commands below install only the
+new backup job. There is no RunAtLoad behavior.
+
+```sh
+control="$HOME/Library/Application Support/PAMS"
+agent="$HOME/Library/LaunchAgents/com.stephen.pams-backup.plist"
+umask 077
+install -d -m 700 "$control/backups"
+install -m 700 scripts/database-backup.sh "$control/database-backup.sh"
+touch "$control/backup.log"
+chmod 600 "$control/backup.log"
+/opt/homebrew/opt/python@3.12/bin/python3.12 - "$control" "$agent" <<'PY'
+import plistlib
+import sys
+from pathlib import Path
+
+control, output = sys.argv[1:]
+with open("scripts/com.stephen.pams-backup.plist", "rb") as source:
+    job = plistlib.load(source)
+job["ProgramArguments"][1] = job["ProgramArguments"][1].replace("@PAMS_CONTROL@", control)
+for key in ("StandardOutPath", "StandardErrorPath"):
+    job[key] = job[key].replace("@PAMS_CONTROL@", control)
+with Path(output).open("xb") as target:
+    plistlib.dump(job, target)
+PY
+plutil -lint "$agent"
+launchctl bootstrap "gui/$(id -u)" "$agent"
+launchctl print "gui/$(id -u)/com.stephen.pams-backup"
+```
+
+### Manual operations
+
+```sh
+backup="$HOME/Library/Application Support/PAMS/database-backup.sh"
+"$backup" status          # latest valid archive and manifest
+"$backup" list            # valid archive directory names
+"$backup" verify NAME     # choose NAME from list
+"$backup" run             # explicitly start a new backup
+```
+
+Manual `run` uses the same lock, validation, retention and failure alert as
+the schedule. To disable the schedule, boot out only the backup job with
+`launchctl bootout "gui/$(id -u)/com.stephen.pams-backup"`. Preserve the
+archive directory. Restore remains a separately authorized procedure.
