@@ -1,7 +1,9 @@
 """Deployment orchestration with temporary releases and simulated services."""
 
+import io
 import json
 import subprocess
+import zipfile
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -213,6 +215,67 @@ def test_release_metadata_mismatch_is_rejected(
     )
     with pytest.raises(update.UpdateError, match="metadata mismatch"):
         update.Release.read(root)
+
+
+def test_windows_release_acl_is_root_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[tuple[str, ...]] = []
+
+    def command(*args: str, **kwargs: object) -> bytes:
+        calls.append(args)
+        if args[0] == "whoami.exe":
+            return b'"HOST\\user","S-1-5-21-1-2-3-1001"\r\n'
+        return b""
+
+    monkeypatch.setattr(update, "WINDOWS", True)
+    monkeypatch.setattr(update, "checked", command)
+    update.configure_windows_release_acl(tmp_path, "RX")
+    assert calls[-1] == (
+        "icacls.exe",
+        str(tmp_path),
+        "/inheritance:r",
+        "/grant:r",
+        "*S-1-5-18:(OI)(CI)F",
+        "*S-1-5-32-544:(OI)(CI)F",
+        "*S-1-5-21-1-2-3-1001:(OI)(CI)RX",
+    )
+    assert "/T" not in calls[-1]
+
+
+def test_install_release_sets_full_then_read_execute_acl(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sha = "a" * 40
+    archive_bytes = io.BytesIO()
+    with zipfile.ZipFile(archive_bytes, "w") as archive:
+        archive.writestr("app.py", "")
+
+    class Repository:
+        @staticmethod
+        def git(*args: str) -> bytes:
+            if args[0] == "archive":
+                return archive_bytes.getvalue()
+            return ("b" * 40).encode()
+
+    acl: list[tuple[Path, str]] = []
+    installs: list[dict[str, str]] = []
+
+    def command(*args: str, **kwargs: object) -> bytes:
+        if args[:2] == ("uv", "sync"):
+            installs.append(dict(kwargs["env"]))  # type: ignore[arg-type]
+        return b""
+
+    monkeypatch.setattr(update, "WINDOWS", True)
+    monkeypatch.setattr(
+        update,
+        "configure_windows_release_acl",
+        lambda root, mode: acl.append((root, mode)),
+    )
+    monkeypatch.setattr(update, "checked", command)
+    release = update.install_release(Repository(), tmp_path, sha, "uv")  # type: ignore[arg-type]
+    assert acl == [(Path(release.path), "F"), (Path(release.path), "RX")]
+    assert installs[0]["UV_LINK_MODE"] == "copy"
 
 
 def test_mac_guard_rejects_running_report(
