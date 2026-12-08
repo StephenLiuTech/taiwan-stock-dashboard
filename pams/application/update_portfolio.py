@@ -6,7 +6,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Protocol
 
-from domain import Holding
+from domain import AnnualPnlSnapshot, Holding
 from market_calendar import (
     MarketAvailability,
     MarketCalendar,
@@ -27,6 +27,10 @@ from services import TransactionEngine
 
 class AnnualPnlWriter(Protocol):
     """Daily annual-P/L persistence boundary used after valuation."""
+
+    def recalculate(
+        self, snapshot_date: date, *, valuation_date: date | None = None
+    ) -> AnnualPnlSnapshot: ...
 
     def ensure(
         self,
@@ -89,6 +93,7 @@ class UpdatePortfolioUseCase:
         *,
         dry_run: bool = False,
         force: bool = False,
+        rebuild_annual: bool = False,
     ) -> UpdateResult:
         """Run an explicit update or the newest jointly available market date."""
         automatic = requested_date is None
@@ -157,6 +162,28 @@ class UpdatePortfolioUseCase:
                 engine_result = selected_engine.enrich_existing(
                     requested_date, holdings_override=projected_holdings
                 )
+            elif force and rebuild_annual:
+                if self.financing_interest is not None:
+                    self.financing_interest.ensure_through(requested_date)
+                annual = self.annual_pnl
+                if annual is None:
+                    raise ValueError("Annual P/L is required for a report rebuild")
+                repository = selected_engine.unit_of_work.annual_pnl_snapshots
+
+                def write_annual(_result: MarketDataRefreshResult) -> None:
+                    value = annual.recalculate(
+                        requested_date, valuation_date=requested_date
+                    )
+                    if repository.get_by_date(requested_date) is None:
+                        repository.add(value)
+                    else:
+                        repository.replace(value)
+
+                engine_result = selected_engine.rebuild(
+                    requested_date,
+                    holdings_override=projected_holdings,
+                    after_write=write_annual,
+                )
             elif force:
                 engine_result = (
                     selected_engine.rebuild(requested_date)
@@ -179,9 +206,13 @@ class UpdatePortfolioUseCase:
             ):
                 raise
             return self._accounting_only(requested_date, dry_run=dry_run)
-        if self.financing_interest is not None:
+        if self.financing_interest is not None and not (
+            force and rebuild_annual and not dry_run
+        ):
             self.financing_interest.ensure_through(requested_date, persist=not dry_run)
-        if self.annual_pnl is not None:
+        if self.annual_pnl is not None and not (
+            force and rebuild_annual and not dry_run
+        ):
             self.annual_pnl.ensure(
                 requested_date,
                 unrealized_pnl=engine_result.summary.total_unrealized_pnl,

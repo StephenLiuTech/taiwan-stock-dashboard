@@ -300,3 +300,28 @@ Manual `run` uses the same lock, validation, retention and failure alert as
 the schedule. To disable the schedule, boot out only the backup job with
 `launchctl bootout "gui/$(id -u)/com.stephen.pams-backup"`. Preserve the
 archive directory. Restore remains a separately authorized procedure.
+
+### Confirmed manual Daily Report delivery
+
+The scheduled command remains `python -m pams daily-report send`. Its
+delivery key is the Taipei calendar date. A closed-market report uses
+the latest complete eligible valuation and labels its market date
+separately. The Dashboard and backup schedules need no change.
+
+On Windows, use the active release and the existing protected configuration
+path. Run from PowerShell:
+
+```powershell
+$deployment = 'C:\Projects\PAMS\deployment'
+$layout = Get-Content (Join-Path $deployment 'update-layout.json') -Raw | ConvertFrom-Json
+$release = (Get-Content (Join-Path $deployment $layout.release_pointer) -Raw).Trim()
+$env:PAMS_REPORT_CONFIG = $layout.production_env
+& (Join-Path $release '.venv\Scripts\pams.exe') report
+```
+
+Confirm the displayed Taipei date with `Y` to recalculate and send. Use
+`pams report --config <file>` to provide an explicit protected configuration.
+The `report generate` subcommand still generates a local report. Manual
+delivery creates its own audit ID and report asset path and preserves the
+scheduled delivery. The updated subject identifies the manual send. For an
+ambiguous transport failure, check the provider before confirming another send.

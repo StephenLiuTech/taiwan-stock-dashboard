@@ -1,5 +1,6 @@
 """Market-data ingestion and portfolio snapshot orchestration."""
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 
@@ -117,6 +118,7 @@ class MarketDataEngine:
         trade_date: date,
         *,
         holdings_override: tuple[Holding, ...] | None = None,
+        after_write: Callable[[MarketDataRefreshResult], None] | None = None,
     ) -> MarketDataRefreshResult:
         """Explicitly replace one date while preserving refresh's duplicate guard."""
         result = self.preview(trade_date, holdings_override=holdings_override)
@@ -132,6 +134,8 @@ class MarketDataEngine:
             self.unit_of_work.position_snapshots.replace_many(
                 trade_date, position_snapshots
             )
+            if after_write is not None:
+                after_write(result)
         return result
 
     def preview(

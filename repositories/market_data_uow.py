@@ -5,6 +5,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 
 from repositories.sqlite import (
+    SQLiteAnnualPnlSnapshotRepository,
     SQLiteFxRateRepository,
     SQLiteHoldingRepository,
     SQLitePositionSnapshotRepository,
@@ -22,6 +23,9 @@ class SQLiteMarketDataUnitOfWork:
         self.holdings = SQLiteHoldingRepository(connection, auto_commit=False)
         self.price_quotes = SQLitePriceQuoteRepository(connection, auto_commit=False)
         self.fx_rates = SQLiteFxRateRepository(connection, auto_commit=False)
+        self.annual_pnl_snapshots = SQLiteAnnualPnlSnapshotRepository(
+            connection, auto_commit=False
+        )
         self.daily_snapshots = SQLiteSnapshotRepository(connection, auto_commit=False)
         self.position_snapshots = SQLitePositionSnapshotRepository(
             connection, auto_commit=False

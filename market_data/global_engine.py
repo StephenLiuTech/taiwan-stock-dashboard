@@ -1,6 +1,7 @@
 """Multi-market orchestration around the unchanged Taiwan market engine."""
 
 import logging
+from collections.abc import Callable
 from datetime import date
 from decimal import Decimal
 
@@ -159,6 +160,7 @@ class GlobalMarketDataEngine:
         trade_date: date,
         *,
         holdings_override: tuple[Holding, ...] | None = None,
+        after_write: Callable[[MarketDataRefreshResult], None] | None = None,
     ) -> MarketDataRefreshResult:
         result, fx_rate = self._preview(trade_date, holdings_override)
         with self.unit_of_work.transaction():
@@ -175,6 +177,8 @@ class GlobalMarketDataEngine:
             self.unit_of_work.position_snapshots.replace_many(
                 trade_date, self._snapshots(result)
             )
+            if after_write is not None:
+                after_write(result)
         return result
 
     def preview(

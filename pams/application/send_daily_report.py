@@ -2,10 +2,11 @@
 
 import logging
 from collections.abc import Callable
-from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
+from dataclasses import dataclass, replace
+from datetime import UTC, date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Protocol
+from uuid import uuid4
 
 from domain import (
     AnnualPnlSnapshot,
@@ -22,6 +23,7 @@ from market_calendar import MarketCalendarUnavailableError
 from market_data import ProviderDataError
 from pams.application.annual_pnl import AnnualPnlUseCase
 from pams.application.bootstrap_import import resolve_security_name
+from pams.application.dto import UpdateMode
 from pams.application.report_sections import BuildReportSectionsUseCase
 from pams.application.update_portfolio import UpdatePortfolioUseCase
 from repositories import (
@@ -37,6 +39,11 @@ REPORT_TYPE = "daily_portfolio"
 STOCK_NET_EQUITY_HISTORY_START = date(2023, 8, 7)
 PORTFOLIO_TREND_WEEKS = 10
 _LOGGER = logging.getLogger(__name__)
+
+
+def taipei_today() -> date:
+    """Use Taiwan's reporting date on every host."""
+    return datetime.now(timezone(timedelta(hours=8))).date()
 
 
 class DailyReportError(RuntimeError):
@@ -234,7 +241,7 @@ class SendDailyReportUseCase:
         recipient: str,
         asset_store: ReportAssetStore | None = None,
         section_builder: BuildReportSectionsUseCase | None = None,
-        today: Callable[[], date] = date.today,
+        today: Callable[[], date] = taipei_today,
         annual_pnl: AnnualPnlUseCase | None = None,
         annual_snapshots: AnnualPnlSnapshotRepository | None = None,
         stock_net_equity_history: StockNetEquityHistoryRepository | None = None,
@@ -278,11 +285,20 @@ class SendDailyReportUseCase:
     ) -> DailyReportSendResult:
         """Perform one automatic or explicit-date delivery workflow."""
         accounting_limit = requested_date or self._today()
+        # Force without an explicit date also targets today's accounting day.
+        if force and requested_date is None and self._annual_pnl is not None:
+            requested_date = accounting_limit
+        rebuild_options = (
+            {"rebuild_annual": True}
+            if force and not dry_run and self._annual_pnl is not None
+            else {}
+        )
         if requested_date is None:
             today = accounting_limit
             latest = self._snapshots.get_latest()
             if (
-                latest is not None
+                not force
+                and latest is not None
                 and latest.snapshot_date == today
                 and self._is_complete_snapshot(latest)
             ):
@@ -304,7 +320,16 @@ class SendDailyReportUseCase:
                             "automatic market-date resolution returned no report date"
                         )
                     snapshot = self._snapshots.get_by_date(resolved_date)
-                    verified_source_date = update.verified_source_date or resolved_date
+                    if (
+                        snapshot is None
+                        and update.mode == UpdateMode.ACCOUNTING_UPDATED
+                    ):
+                        snapshot = self._safe_persisted_fallback(resolved_date)
+                    verified_source_date = update.verified_source_date or (
+                        snapshot.snapshot_date
+                        if snapshot is not None
+                        else resolved_date
+                    )
                 except MarketCalendarUnavailableError as error:
                     snapshot = self._safe_persisted_fallback(today)
                     if snapshot is None:
@@ -327,21 +352,31 @@ class SendDailyReportUseCase:
                     )
         elif force:
             update = self._update_portfolio.execute(
-                requested_date, dry_run=dry_run, force=True
+                requested_date, dry_run=dry_run, force=True, **rebuild_options
             )
             snapshot = self._snapshots.get_by_date(requested_date)
-            verified_source_date = update.verified_source_date
+            if snapshot is None and update.mode == UpdateMode.ACCOUNTING_UPDATED:
+                snapshot = self._safe_persisted_fallback(requested_date)
+            verified_source_date = update.verified_source_date or (
+                snapshot.snapshot_date if snapshot is not None else requested_date
+            )
         else:
             snapshot = self._snapshots.get_by_date(requested_date)
             verified_source_date = requested_date
         if snapshot is None or (
-            requested_date is not None and snapshot.snapshot_date != requested_date
+            requested_date is not None
+            and not force
+            and snapshot.snapshot_date != requested_date
         ):
             target = requested_date.isoformat() if requested_date else "latest"
             raise DailyReportSnapshotMissingError(
                 f"aggregate portfolio snapshot does not exist for {target}"
             )
-        report_date = snapshot.snapshot_date
+        report_date = accounting_limit
+        if snapshot.snapshot_date > report_date:
+            raise DailyReportSnapshotMissingError(
+                "Portfolio snapshot is newer than the report date"
+            )
         if self._dividend_events is not None and not dry_run:
             try:
                 self._dividend_events.update(
@@ -356,11 +391,26 @@ class SendDailyReportUseCase:
                     type(error).__name__,
                 )
         if self._annual_pnl is not None:
-            self._annual_pnl.ensure(report_date, persist=not dry_run)
-        report = self._build_report(
-            snapshot,
-            verified_source_date or report_date,
-            accounting_limit,
+            self._annual_pnl.ensure(
+                report_date, persist=not dry_run, valuation_date=snapshot.snapshot_date
+            )
+            if (
+                force
+                and not dry_run
+                and self._annual_snapshots is not None
+                and snapshot.snapshot_date != report_date
+            ):
+                annual = self._annual_pnl.recalculate(
+                    report_date, valuation_date=snapshot.snapshot_date
+                )
+                self._annual_snapshots.replace(annual)
+        report = replace(
+            self._build_report(
+                snapshot,
+                verified_source_date or snapshot.snapshot_date,
+                accounting_limit,
+            ),
+            report_date=report_date,
         )
         self._ensure_complete_valuation(snapshot)
         rendered = self._renderer.render(report)
@@ -368,9 +418,11 @@ class SendDailyReportUseCase:
             return DailyReportSendResult(
                 report_date, self._recipient, rendered.subject, "dry_run"
             )
-        if not force and not self._deliveries.claim(
-            REPORT_TYPE, report_date, self._recipient
-        ):
+        manual_id = uuid4().hex if force else None
+        delivery_type = (
+            f"{REPORT_TYPE}:manual:{manual_id}" if manual_id else REPORT_TYPE
+        )
+        if not self._deliveries.claim(delivery_type, report_date, self._recipient):
             _LOGGER.info(
                 "Daily Report already sent or claimed for %s; skipping delivery",
                 report_date,
@@ -390,7 +442,11 @@ class SendDailyReportUseCase:
                     chart_url = self._asset_store.publish(
                         chart.content,
                         chart.content_type,
-                        f"daily-report/{report_date.isoformat()}/{object_filename}",
+                        (
+                            f"daily-report/{report_date.isoformat()}/manual-{manual_id}/{object_filename}"
+                            if force
+                            else f"daily-report/{report_date.isoformat()}/{object_filename}"
+                        ),
                     )
                     if not chart_url.startswith("https://"):
                         raise ValueError("report asset store must return an HTTPS URL")
@@ -410,27 +466,36 @@ class SendDailyReportUseCase:
             envelope = EmailEnvelope(
                 self._sender,
                 self._recipient,
-                rendered.subject,
+                f"{rendered.subject}（更新版）" if force else rendered.subject,
                 rendered.plain_text,
                 rendered.html,
                 rendered.inline_images,
             )
             self._transport.send(envelope)
         except Exception as error:
+            if not force:
+                # The canonical row can be reclaimed after a failed scheduled
+                # attempt. Preserve that attempt under its own audit key.
+                self._deliveries.mark_failed(
+                    f"{REPORT_TYPE}:failed:{uuid4().hex}",
+                    report_date,
+                    self._recipient,
+                    type(error).__name__,
+                )
             self._deliveries.mark_failed(
-                REPORT_TYPE,
+                delivery_type,
                 report_date,
                 self._recipient,
-                f"{type(error).__name__}: {error}",
+                type(error).__name__,
             )
             raise DailyReportDeliveryError(
                 f"daily report delivery failed: {type(error).__name__}: {error}"
             ) from error
         self._deliveries.mark_sent(
-            REPORT_TYPE, report_date, self._recipient, datetime.now(UTC)
+            delivery_type, report_date, self._recipient, datetime.now(UTC)
         )
         return DailyReportSendResult(
-            report_date, self._recipient, rendered.subject, "sent"
+            report_date, self._recipient, envelope.subject, "sent"
         )
 
     def _safe_persisted_fallback(self, today: date) -> DailySnapshot | None:
