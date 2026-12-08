@@ -258,6 +258,7 @@ class MarketDataUnitOfWork(Protocol):
     holdings: HoldingRepository
     price_quotes: PriceQuoteRepository
     fx_rates: FxRateRepository
+    annual_pnl_snapshots: AnnualPnlSnapshotRepository
     daily_snapshots: SnapshotRepository
     position_snapshots: PositionSnapshotRepository
 

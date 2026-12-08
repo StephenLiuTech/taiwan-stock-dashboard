@@ -1,7 +1,7 @@
 """Offline integration tests for CLI composition and persistence modes."""
 
 import sqlite3
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -14,7 +14,7 @@ from database.provider import open_database
 from database.schema import SCHEMA_VERSION
 from domain import Market
 from market_data.transport import JSONRecord
-from pams.application import AddTransactionCommand
+from pams.application import AddTransactionCommand, DailyReportSendResult
 from pams.composition import (
     compose_application,
     compose_daily_report,
@@ -140,6 +140,7 @@ def test_application_update_is_idempotent_and_engine_protects_duplicate(
 
 def test_update_projects_all_same_day_transactions_into_shared_position(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     database = prepare_database(tmp_path / "transaction-projection.db")
     trade_date = date(2026, 7, 24)
@@ -189,7 +190,28 @@ def test_update_projects_all_same_day_transactions_into_shared_position(
         ).fetchone()
         assert Decimal(stale_position[0]) == Decimal("5800")
 
-        result = application.update_portfolio.execute(force=True)
+        repositories = application.repositories
+        old_daily = repositories.daily_snapshots.get_by_date(trade_date)
+        old_annual = repositories.annual_pnl_snapshots.get_by_date(trade_date)
+
+        def fail_annual(*args: object, **kwargs: object) -> None:
+            raise RuntimeError("synthetic annual write failure")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(application.annual_pnl, "recalculate", fail_annual)
+            with pytest.raises(RuntimeError, match="annual write failure"):
+                application.update_portfolio.execute(force=True, rebuild_annual=True)
+        assert repositories.daily_snapshots.get_by_date(trade_date) == old_daily
+        assert repositories.annual_pnl_snapshots.get_by_date(trade_date) == old_annual
+        assert repositories.position_snapshots.list_by_date(trade_date)[
+            0
+        ].quantity == Decimal("5800")
+
+        result = application.update_portfolio.execute(force=True, rebuild_annual=True)
+        daily = repositories.daily_snapshots.get_by_date(trade_date)
+        annual = repositories.annual_pnl_snapshots.get_by_date(trade_date)
+        assert daily.total_unrealized_pnl == annual.unrealized_pnl
+
         position = next(item for item in result.positions if item.symbol == "0050")
         assert position.shares == Decimal("5900")
         assert position.average_cost == Decimal("497080") / Decimal("5900")
@@ -497,3 +519,37 @@ def test_verification_warns_when_official_market_dates_disagree(
         assert report.failed is False
         assert calendar.level.value == "WARN"
         assert "historical providers for 2026-07-21" in calendar.detail
+
+
+def test_report_confirmation_occurs_before_composition(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+
+    import pams.cli as cli
+
+    day = date(2026, 12, 8)
+    calls = []
+
+    def execute(report_date: date, *, force: bool) -> DailyReportSendResult:
+        calls.append((report_date, force))
+        return DailyReportSendResult(day, "test@example.invalid", "test", "sent")
+
+    @contextmanager
+    def composed() -> Iterator[SimpleNamespace]:
+        yield SimpleNamespace(send_daily_report=SimpleNamespace(execute=execute))
+
+    monkeypatch.setattr(cli, "taipei_today", lambda: day)
+    monkeypatch.setattr(cli, "compose_daily_report", composed)
+    monkeypatch.setattr("builtins.input", lambda prompt: "n")
+    assert cli.main(["report"]) == 0
+    assert not calls
+
+    def confirm(prompt: str) -> str:
+        assert "2026-12-08" in prompt and "Asia/Taipei" in prompt
+        return "Y"
+
+    monkeypatch.setattr("builtins.input", confirm)
+    assert cli.main(["report"]) == 0
+    assert calls == [(day, True)]

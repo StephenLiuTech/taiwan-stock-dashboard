@@ -4,6 +4,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 
 from repositories.postgresql import (
+    PostgreSQLAnnualPnlSnapshotRepository,
     PostgreSQLBrokerImportRecordRepository,
     PostgreSQLFxRateRepository,
     PostgreSQLHoldingRepository,
@@ -49,6 +50,9 @@ class PostgreSQLMarketDataUnitOfWork:
             connection, auto_commit=False
         )
         self.fx_rates = PostgreSQLFxRateRepository(connection, auto_commit=False)
+        self.annual_pnl_snapshots = PostgreSQLAnnualPnlSnapshotRepository(
+            connection, auto_commit=False
+        )
         self.daily_snapshots = PostgreSQLSnapshotRepository(
             connection, auto_commit=False
         )

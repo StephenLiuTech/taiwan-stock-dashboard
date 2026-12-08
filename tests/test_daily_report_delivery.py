@@ -3,16 +3,19 @@
 import json
 import re
 import smtplib
+import sqlite3
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import date, timedelta
 from decimal import Decimal
 from http.client import IncompleteRead
 from io import BytesIO
+from types import SimpleNamespace
 
 import pytest
 from PIL import Image
 
+from database.schema import initialize_schema
 from domain import (
     AnnualPnlSnapshot,
     AnnualRealizedPerformance,
@@ -40,6 +43,7 @@ from pams.application import (
     DailyReportValuationIncompleteError,
     SendDailyReportUseCase,
 )
+from pams.application.dto import UpdateMode
 from pams.application.send_daily_report import (
     STOCK_NET_EQUITY_HISTORY_START,
     DailyEmailHistoryPoint,
@@ -60,6 +64,7 @@ from pams.delivery.rendering import (
     _net_equity_milestones,
     _net_equity_y_axis_ticks,
 )
+from repositories import SQLiteReportDeliveryRepository
 
 
 def snapshot(
@@ -214,18 +219,32 @@ class DeliveryStub:
     def __init__(self) -> None:
         self.status: str | None = None
         self.error: str | None = None
+        self.manual: dict[str, str] = {}
 
     def claim(self, *_args: object) -> bool:
+        kind = str(_args[0])
+        if ":manual:" in kind:
+            assert kind not in self.manual
+            self.manual[kind] = "SENDING"
+            return True
         if self.status in {"SENT", "SENDING"}:
             return False
         self.status = "SENDING"
         return True
 
     def mark_sent(self, *_args: object) -> None:
+        kind = str(_args[0])
+        if ":manual:" in kind:
+            self.manual[kind] = "SENT"
+            return
         self.status = "SENT"
         self.error = None
 
     def mark_failed(self, *_args: object) -> None:
+        kind = str(_args[0])
+        if ":manual:" in kind:
+            self.manual[kind] = "FAILED"
+            return
         self.status = "FAILED"
         self.error = str(_args[-1])
 
@@ -308,6 +327,7 @@ def use_case(
             "sender@example.com",
             "recipient@example.com",
             asset_store,
+            today=lambda: date(2026, 7, 23),
             stock_net_equity_history=StockNetEquityHistoryStub(stock_history or []),
             is_non_trading_day=is_non_trading_day,
             dividend_events=dividend_events,
@@ -353,6 +373,7 @@ def live_date_case(
     live_date: date,
     persisted_dates: tuple[date, ...],
     force: bool = False,
+    report_day: date | None = None,
 ) -> tuple[DailyReportSendResult, list[tuple[date | None, bool, bool]], TransportStub]:
     snapshots_by_date = {
         value: snapshot(value, market_value="1200", net_asset_value="1100")
@@ -427,6 +448,7 @@ def live_date_case(
         transport,
         "sender@example.com",
         "recipient@example.com",
+        today=lambda: report_day or live_date,
     )
     return case.execute(force=force), calls, transport
 
@@ -539,14 +561,17 @@ def test_forced_automatic_report_rebuilds_and_sends_live_date() -> None:
     assert "Report date: 2026-07-27" in transport.messages[0].plain_text
 
 
-def test_automatic_report_preserves_existing_date_when_live_date_is_not_newer() -> None:
-    result, calls, _ = live_date_case(
+def test_weekend_report_uses_today_and_labels_prior_market_date() -> None:
+    result, calls, transport = live_date_case(
         live_date=date(2026, 7, 24),
         persisted_dates=(date(2026, 7, 24),),
+        report_day=date(2026, 7, 25),
     )
 
-    assert result.report_date == date(2026, 7, 24)
+    assert result.report_date == date(2026, 7, 25)
     assert calls == [(None, False, False)]
+    assert "Report date: 2026-07-25" in transport.messages[0].plain_text
+    assert "Verified market source date: 2026-07-24" in transport.messages[0].plain_text
 
 
 def test_failed_live_date_resolution_prevents_report_delivery() -> None:
@@ -617,7 +642,7 @@ def test_complete_same_date_snapshot_sends_without_live_calendar_dependency() ->
     ("twse_date", "tpex_date"),
     ((date(2026, 7, 23), None), (None, date(2026, 7, 23))),
 )
-def test_one_transient_source_uses_complete_persisted_snapshot_and_keeps_its_date(
+def test_one_transient_source_reports_today_with_previous_market_date(
     twse_date: date | None,
     tpex_date: date | None,
 ) -> None:
@@ -641,9 +666,9 @@ def test_one_transient_source_uses_complete_persisted_snapshot_and_keeps_its_dat
 
     result = case.execute()
 
-    assert result.report_date == date(2026, 7, 22)
-    assert "Report date: 2026-07-22" in transport.messages[0].plain_text
-    assert "Report date: 2026-07-23" not in transport.messages[0].plain_text
+    assert result.report_date == date(2026, 7, 23)
+    assert "Report date: 2026-07-23" in transport.messages[0].plain_text
+    assert "Verified market source date: 2026-07-22" in transport.messages[0].plain_text
 
 
 def test_both_transient_sources_use_complete_persisted_snapshot() -> None:
@@ -946,7 +971,7 @@ def test_final_annual_performance_section_uses_persisted_dates_and_values() -> N
     chart_content, chart_type, chart_name = asset_store.calls[0]
     assert chart_content.startswith(b"\x89PNG")
     assert chart_type == "image/png"
-    assert chart_name == ("daily-report/2026-07-22/pams-realized-total-pnl-ytd.png")
+    assert chart_name == ("daily-report/2026-07-23/pams-realized-total-pnl-ytd.png")
     assert "pams-ytd-composition-chart" not in existing_html
     assert "pams-realized-symbol-chart" not in existing_html
     assert "pams-ytd-composition-chart" not in annual_html
@@ -1942,7 +1967,7 @@ def test_resend_asset_flow_publishes_png_and_uses_https_without_attachment() -> 
     assert "2026-07-21 | NT$1,000" in message.plain_text
 
 
-def test_forced_resend_upserts_the_same_date_object_path() -> None:
+def test_forced_resend_preserves_prior_delivery_and_asset_paths() -> None:
     history = [snapshot(date(2026, 7, 21)), snapshot()]
     store = AssetStoreStub()
     delivery = DeliveryStub()
@@ -1957,13 +1982,13 @@ def test_forced_resend_upserts_the_same_date_object_path() -> None:
     case.execute(date(2026, 7, 22), force=True)
     case.execute(date(2026, 7, 22), force=True)
 
-    assert [call[2] for call in store.calls] == [
-        "daily-report/2026-07-22/asset-change.png",
-        "daily-report/2026-07-22/pams-stock-net-equity-trend.png",
-        "daily-report/2026-07-22/asset-change.png",
-        "daily-report/2026-07-22/pams-stock-net-equity-trend.png",
-    ]
+    paths = [call[2] for call in store.calls]
+    assert len(paths) == len(set(paths)) == 4
+    assert all(path.startswith("daily-report/2026-07-22/manual-") for path in paths)
     assert len(transport.messages) == 2
+    assert delivery.status == "SENT"
+    assert list(delivery.manual.values()) == ["SENT", "SENT"]
+    assert all(message.subject.endswith("（更新版）") for message in transport.messages)
 
 
 def test_asset_upload_failure_marks_retryable_and_prevents_email() -> None:
@@ -2142,7 +2167,7 @@ def test_failure_is_retryable_and_success_replaces_failed_state() -> None:
         case.execute(date(2026, 7, 22))
     assert isinstance(raised.value.__cause__, RuntimeError)
     assert delivery.status == "FAILED"
-    assert "SMTP unavailable" in (delivery.error or "")
+    assert delivery.error == "RuntimeError"
 
     successful = TransportStub()
     retry, _, _, _ = use_case(value=snapshot(), delivery=delivery, transport=successful)
@@ -2171,7 +2196,7 @@ def test_automatic_mode_updates_then_uses_latest_persisted_snapshot() -> None:
     case, update, _, transport = use_case(value=snapshot())
     result = case.execute()
     assert update.calls == [(None, False, False)]
-    assert result.report_date == date(2026, 7, 22)
+    assert result.report_date == date(2026, 7, 23)
     assert len(transport.messages) == 1
 
 
@@ -2224,3 +2249,66 @@ def test_smtp_transport_uses_starttls_and_multipart_message(
     assert attachment.get_content_disposition() == "inline"
     assert attachment.get_filename() is None
     assert attachment.get_payload(decode=True) == b"png-content"
+
+
+def test_manual_delivery_failure_preserves_original_sent() -> None:
+    delivery = DeliveryStub()
+    delivery.status = "SENT"
+    case, _, _, _ = use_case(
+        value=snapshot(),
+        delivery=delivery,
+        transport=TransportStub(RuntimeError("failure")),
+    )
+    with pytest.raises(DailyReportDeliveryError):
+        case.execute(date(2026, 7, 22), force=True)
+    assert delivery.status == "SENT"
+    assert list(delivery.manual.values()) == ["FAILED"]
+
+
+def test_manual_closed_day_keeps_verified_market_date(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    market_day = date(2026, 7, 22)
+    report_day = date(2026, 7, 25)
+    case, update, _, transport = use_case(value=snapshot(market_day))
+    monkeypatch.setattr(
+        update,
+        "execute",
+        lambda *args, **kwargs: SimpleNamespace(
+            mode=UpdateMode.ACCOUNTING_UPDATED, verified_source_date=None
+        ),
+    )
+    assert case.execute(report_day, force=True).report_date == report_day
+    assert "Report date: 2026-07-25" in transport.messages[0].plain_text
+    assert "Verified market source date: 2026-07-22" in transport.messages[0].plain_text
+
+
+def test_real_delivery_repository_keeps_original_and_all_manual_attempts(
+    connection: sqlite3.Connection,
+) -> None:
+    initialize_schema(connection)
+    repository = SQLiteReportDeliveryRepository(connection)
+    case, _, _, transport = use_case(value=snapshot())
+    case._deliveries = repository
+    day = date(2026, 7, 22)
+    assert case.execute(day).status == "sent"
+    original = tuple(connection.execute("SELECT * FROM report_deliveries").fetchone())
+    assert case.execute(day, force=True).status == "sent"
+    transport.error = RuntimeError("synthetic private token")
+    with pytest.raises(DailyReportDeliveryError):
+        case.execute(day, force=True)
+    assert case.execute(day).status == "already_sent"
+    assert (
+        tuple(
+            connection.execute(
+                "SELECT * FROM report_deliveries WHERE report_type='daily_portfolio'"
+            ).fetchone()
+        )
+        == original
+    )
+    assert [
+        tuple(row)
+        for row in connection.execute(
+            "SELECT status,error_message FROM report_deliveries WHERE report_type LIKE '%:manual:%' ORDER BY status"
+        )
+    ] == [("FAILED", "RuntimeError"), ("SENT", None)]

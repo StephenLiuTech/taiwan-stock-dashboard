@@ -1,6 +1,7 @@
 """Argument parsing and command routing for PAMS."""
 
 import argparse
+import os
 import sqlite3
 import sys
 import traceback
@@ -9,6 +10,8 @@ from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 from enum import IntEnum
 from pathlib import Path
+
+from dotenv import load_dotenv
 
 from config import get_settings
 from config.yaml_loader import ConfigurationError
@@ -57,6 +60,7 @@ from pams.application import (
     ValuationRepositoryError,
     WatchlistError,
 )
+from pams.application.send_daily_report import taipei_today
 from pams.brokerage.reporting import format_apply_plan, format_reconciliation
 from pams.composition import (
     compose_application,
@@ -429,8 +433,13 @@ def build_parser() -> argparse.ArgumentParser:
     valuate.add_argument("--json", action="store_true", dest="json_output")
     valuate.add_argument("--database", type=Path)
     valuate.add_argument("--verbose", action="store_true")
-    report = commands.add_parser("report", help="generate portfolio reports")
-    report_commands = report.add_subparsers(dest="report_command", required=True)
+    report = commands.add_parser(
+        "report", help="confirm today's send or generate a local report"
+    )
+    report.add_argument(
+        "--config", type=Path, help="protected dotenv file for manual delivery"
+    )
+    report_commands = report.add_subparsers(dest="report_command")
     generate = report_commands.add_parser(
         "generate", help="generate a daily portfolio report"
     )
@@ -583,6 +592,30 @@ def main(argv: Sequence[str] | None = None) -> int:
     """Run a PAMS command and return its explicit process exit code."""
     arguments = build_parser().parse_args(argv)
     try:
+        if arguments.command == "report" and arguments.report_command is None:
+            report_date = taipei_today()
+            try:
+                answer = input(
+                    f"Recalculate and send PAMS Daily Report for {report_date} (Asia/Taipei)? [y/N] "
+                )
+            except EOFError:
+                answer = ""
+            if answer.strip().casefold() != "y":
+                print("Cancelled")
+                return int(ExitCode.SUCCESS)
+            configured = arguments.config or os.environ.get("PAMS_REPORT_CONFIG")
+            if configured:
+                config_path = Path(configured).expanduser().resolve()
+                if not config_path.is_file() or not load_dotenv(
+                    config_path, override=True
+                ):
+                    raise ValueError("Manual report configuration is unavailable")
+                get_settings.cache_clear()
+            with compose_daily_report() as application:
+                assert application.send_daily_report is not None
+                result = application.send_daily_report.execute(report_date, force=True)
+            print(_format_daily_report_delivery(result))
+            return int(ExitCode.SUCCESS)
         if arguments.command == "db":
             command = arguments.db_command
             url = database_url_for_override(
