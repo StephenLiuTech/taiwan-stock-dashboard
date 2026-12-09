@@ -112,12 +112,14 @@ class BuildReportSectionsUseCase:
         total_market_value: Decimal | None = None,
         net_asset_value: Decimal | None = None,
         liability_ratio: Decimal | None = None,
+        dividend_as_of: date | None = None,
     ) -> DailyReportSections:
         holdings = self.holdings.list_all()
         transactions = self.transactions.list_all()
         names_by_symbol = {item.symbol: item.name for item in holdings}
         allocation = ReportSectionService.allocation(positions, holdings)
-        dividends = self.dividend_calendar(report_date, report_date.year)
+        dividend_as_of = dividend_as_of or report_date
+        dividends = self.dividend_calendar(dividend_as_of, dividend_as_of.year)
         if self.settings.hide_empty_optional_sections and not dividends.items:
             dividends_for_report = None
         else:

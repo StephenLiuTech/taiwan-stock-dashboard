@@ -2312,3 +2312,19 @@ def test_real_delivery_repository_keeps_original_and_all_manual_attempts(
             "SELECT status,error_message FROM report_deliveries WHERE report_type LIKE '%:manual:%' ORDER BY status"
         )
     ] == [("FAILED", "RuntimeError"), ("SENT", None)]
+
+
+def test_calendar_uses_report_year_when_year_end_valuation_is_reused() -> None:
+    valuation = snapshot(date(2026, 12, 31))
+    accounting_date = date(2027, 1, 1)
+    case, _, _, _ = use_case(value=valuation)
+
+    def build_sections(
+        valuation_date: date, *args: object, dividend_as_of: date, **kwargs: object
+    ) -> DailyReportSections:
+        assert valuation_date == valuation.snapshot_date
+        assert dividend_as_of == accounting_date
+        return DailyReportSections()
+
+    case._section_builder = SimpleNamespace(execute=build_sections)
+    case._build_report(valuation, valuation.snapshot_date, accounting_date)

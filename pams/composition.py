@@ -132,6 +132,7 @@ class ApplicationContext:
     bootstrap_import: BootstrapImportUseCase | None = None
     reconcile_broker: ReconcileBrokerUseCase | None = None
     import_broker: ImportBrokerUseCase | None = None
+    transaction_engine: TransactionEngine | None = None
     environment: str | None = None
     database_backend: str | None = None
     database_schema_version: int | None = None
@@ -441,11 +442,7 @@ def compose_daily_report(
                 ),
                 liabilities=context.repositories.liabilities,
                 corporate_actions=context.repositories.corporate_actions,
-                transaction_engine=TransactionEngine(
-                    context.repositories.corporate_actions.list_all(),
-                    context.repositories.lot_allocations.list_all(),
-                    context.repositories.transaction_cost_pool_openings.list_all(),
-                ),
+                transaction_engine=context.transaction_engine,
                 margin_positions=context.repositories.margin_positions,
             ),
             annual_pnl=context.annual_pnl,
@@ -843,6 +840,7 @@ def _compose(
             database_backend=database.backend,
             database_schema_version=schema_version,
             repositories=repositories,
+            transaction_engine=transaction_engine,
             engine=engine,
             database_path=database_path,
             calendar=calendar,

@@ -62,6 +62,7 @@ def main(argv: Sequence[str] | None = None) -> None:
                         repositories.watchlist,
                         ReportSectionSettings(),
                         corporate_actions=repositories.corporate_actions,
+                        transaction_engine=application.transaction_engine,
                     ).dividend_calendar(today, int(year))
                     if calendar.items:
                         st.dataframe(
