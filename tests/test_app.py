@@ -69,6 +69,20 @@ def test_streamlit_application_starts(
         application.sidebar.button[0].click().run()
         assert len(checks) == 2
         assert str(database_path) not in str(labels)
+        year_input = next(
+            item for item in application.number_input if item.label == "Ex-Date Year"
+        )
+        current_year = year_input.value
+        year_input.set_value(current_year - 1).run()
+        assert not application.exception
+        assert (
+            next(
+                item
+                for item in application.number_input
+                if item.label == "Ex-Date Year"
+            ).value
+            == current_year - 1
+        )
         monkeypatch.setenv("PAMS_ENVIRONMENT", "production")
         get_settings.cache_clear()
         application.run()
@@ -96,6 +110,7 @@ def test_entry_point_passes_current_application_dependencies(
             environment="test",
             database_backend="sqlite",
             database_schema_version=17,
+            repositories=None,
         )
 
     monkeypatch.setattr(app, "compose_operations", fake_compose)

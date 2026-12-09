@@ -1,5 +1,7 @@
 """Official TWSE and TPEx dividend announcement adapters."""
 
+import logging
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
@@ -33,6 +35,9 @@ class RawDividendEvent:
     source: str
     event_type: str = "dividend"
     source_updated_at: datetime | None = None
+    record_date: str = ""
+    payment_date: str = ""
+    cash_is_estimate: bool = False
 
 
 class DividendSource(Protocol):
@@ -108,15 +113,11 @@ class OfficialDividendProvider:
             if market is not None
             else tuple(self.providers.values())
         )
-        return tuple(
-            item
-            for provider in providers
-            for item in provider.fetch(start_date, end_date)
-        )
+        return _fetch_available(providers, start_date, end_date)
 
 
 class CompositeDividendSource:
-    """Combine announcement and historical-result feeds for one market."""
+    """Combine independently available official feeds."""
 
     def __init__(self, *sources: DividendSource) -> None:
         self.sources = sources
@@ -124,11 +125,85 @@ class CompositeDividendSource:
     def fetch(
         self, start_date: date | None = None, end_date: date | None = None
     ) -> tuple[RawDividendEvent, ...]:
-        return tuple(
-            item
-            for source in self.sources
-            for item in source.fetch(start_date, end_date)
+        return _fetch_available(self.sources, start_date, end_date)
+
+
+def _fetch_available(
+    sources: Iterable[DividendSource], start: date | None, end: date | None
+) -> tuple[RawDividendEvent, ...]:
+    events = []
+    available = False
+    for source in sources:
+        try:
+            events.extend(source.fetch(start, end))
+        except ProviderDataError:
+            logging.getLogger(__name__).warning(
+                "Dividend source unavailable: %s", type(source).__name__
+            )
+        else:
+            available = True
+    if not available:
+        raise ProviderDataError("All selected dividend sources are unavailable")
+    return tuple(events)
+
+
+class TWSEETFDividendProvider:
+    """Read the official TWSE ETF distribution list."""
+
+    def __init__(self, transport: JSONDocumentTransport) -> None:
+        self.transport = transport
+
+    def fetch(
+        self, start_date: date | None = None, end_date: date | None = None
+    ) -> tuple[RawDividendEvent, ...]:
+        start, end = _query_period(start_date, end_date)
+        query = urlencode(
+            {
+                "response": "json",
+                "startDate": start.strftime("%Y%m%d"),
+                "endDate": end.strftime("%Y%m%d"),
+            }
         )
+        payload = self.transport.get_document(
+            "https://www.twse.com.tw/rwd/zh/ETF/etfDiv?" + query
+        )
+        fields = (
+            "證券代號",
+            "證券簡稱",
+            "除息交易日",
+            "收益分配基準日",
+            "收益分配發放日",
+            "收益分配金額 (每1受益權益單位)",
+        )
+        headers, data = payload.get("fields"), payload.get("data")
+        if (
+            not isinstance(headers, list)
+            or not isinstance(data, list)
+            or any(field not in headers for field in fields)
+        ):
+            raise ProviderDataError("TWSE ETF distribution fields are incomplete")
+        indexes = [headers.index(field) for field in fields]
+        events = []
+        for row in data:
+            if not isinstance(row, list) or len(row) <= max(indexes):
+                continue
+            symbol, name, ex_date, record, payment, cash = (
+                "" if row[index] is None else str(row[index]) for index in indexes
+            )
+            events.append(
+                RawDividendEvent(
+                    symbol,
+                    Market.TWSE,
+                    name,
+                    ex_date,
+                    cash,
+                    "",
+                    "TWSE ETF etfDiv",
+                    record_date=record,
+                    payment_date=payment,
+                )
+            )
+        return tuple(events)
 
 
 def _query_period(start_date: date | None, end_date: date | None) -> tuple[date, date]:
@@ -165,7 +240,11 @@ class TWSEHistoricalDividendProvider:
         required = {"資料日期", "股票代號", "股票名稱", "權值+息值", "權/息"}
         if not required.issubset(index):
             raise ProviderDataError("TWSE dividend result fields are incomplete")
-        return tuple(self._row(row, index) for row in data if isinstance(row, list))
+        return tuple(
+            self._row(row, index)
+            for row in data
+            if isinstance(row, list) and len(row) > max(index.values())
+        )
 
     @staticmethod
     def _row(row: list[object], index: dict[str, int]) -> RawDividendEvent:
@@ -176,7 +255,7 @@ class TWSEHistoricalDividendProvider:
             Market.TWSE,
             str(row[index["股票名稱"]]),
             str(row[index["資料日期"]]),
-            value if "息" in event_type else "",
+            value if event_type.strip() == "息" else "",
             "",
             "TWSE TWT49U",
             event_type,
@@ -230,14 +309,12 @@ class TPExHistoricalDividendProvider:
                 str(row[index["權/息"]]),
             )
             for row in data
-            if isinstance(row, list)
+            if isinstance(row, list) and len(row) > max(index.values())
         )
 
     @staticmethod
     def _stock_per_share(value: object) -> str:
         try:
             return str(Decimal(str(value).replace(",", "")) / Decimal("1000"))
-        except InvalidOperation as error:
-            raise ProviderDataError(
-                "TPEx dividend result contains an invalid stock distribution"
-            ) from error
+        except InvalidOperation:
+            return ""

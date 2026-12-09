@@ -276,10 +276,10 @@ class DailyReportSectionRenderer:
                 ("Payment Date", False),
                 ("Symbol", False),
                 ("Name", False),
-                ("Cash / Share", True),
+                ("Official Cash / Share", True),
                 ("Eligible Quantity", True),
                 ("Estimated Cash Dividend", True),
-                ("Actual Cash Received", True),
+                ("Calculated Cash Dividend", True),
                 ("Status", False),
             ),
             [
@@ -289,20 +289,16 @@ class DailyReportSectionRenderer:
                     item.symbol,
                     item.name,
                     _dividend_per_share(item.dividend_per_share),
-                    (
-                        f"{item.eligible_quantity:,.0f}"
-                        if item.eligible_quantity
-                        == item.eligible_quantity.to_integral()
-                        else f"{item.eligible_quantity:,}"
-                    ),
+                    f"{item.eligible_quantity:,}"
+                    + (" (Est.)" if item.quantity_is_estimated else ""),
                     (
                         _money(item.estimated_cash_dividend)
                         if item.estimated_cash_dividend is not None
                         else "N/A"
                     ),
                     (
-                        _money(item.actual_cash_received)
-                        if item.actual_cash_received is not None
+                        _money(item.calculated_cash_dividend)
+                        if item.calculated_cash_dividend is not None
                         else "N/A"
                     ),
                     item.status,
@@ -317,7 +313,7 @@ class DailyReportSectionRenderer:
                     "Estimated Annual Dividend",
                     _money(value.estimated_annual_dividend),
                 ),
-                ("Already Received", _money(value.already_received)),
+                ("Payment Date Reached", _money(value.payment_date_reached)),
                 ("Waiting for Payment", _money(value.waiting_for_payment)),
                 ("Upcoming Ex-Date", _money(value.upcoming_ex_date)),
                 ("Unknown Payment Date", _money(value.unknown_payment_date)),
@@ -325,10 +321,8 @@ class DailyReportSectionRenderer:
         )
         note = (
             '<p style="color:#6b7280;font-size:12px;margin:8px 0">'
-            "Estimated amounts use transaction-reconstructed eligible quantities; "
-            "they are not confirmed broker settlements. Actual Cash Received means "
-            "the dividend is expected to have been paid according to the official "
-            "payment date. It does not verify actual broker settlement.</p>"
+            "Calculated Cash Dividend uses the official amount and payment date. "
+            "Broker settlement is unverified. Upcoming eligible quantities are estimates.</p>"
         )
         return (
             title + table + '<div style="margin-top:12px">' + summary + note + "</div>"
@@ -964,9 +958,10 @@ class DailyReportSectionRenderer:
                 "\n".join(
                     f"{i.ex_dividend_date} | {i.payment_date or 'N/A'} | "
                     f"{i.symbol} | {i.name} | "
-                    f"{_dividend_per_share(i.dividend_per_share)} | {i.eligible_quantity} | "
+                    f"{_dividend_per_share(i.dividend_per_share)} | {i.eligible_quantity}"
+                    f"{' (Est.)' if i.quantity_is_estimated else ''} | "
                     f"{_money(i.estimated_cash_dividend) if i.estimated_cash_dividend is not None else 'N/A'} | "
-                    f"{_money(i.actual_cash_received) if i.actual_cash_received is not None else 'N/A'} | "
+                    f"{_money(i.calculated_cash_dividend) if i.calculated_cash_dividend is not None else 'N/A'} | "
                     f"{i.status} | {i.source_status}"
                     for i in value.items
                 )
@@ -975,11 +970,11 @@ class DailyReportSectionRenderer:
             + (
                 "\nDividend Estimate Summary"
                 f"\nEstimated Annual Dividend | {_money(value.estimated_annual_dividend)}"
-                f"\nAlready Received | {_money(value.already_received)}"
+                f"\nPayment Date Reached | {_money(value.payment_date_reached)}"
                 f"\nWaiting for Payment | {_money(value.waiting_for_payment)}"
                 f"\nUpcoming Ex-Date | {_money(value.upcoming_ex_date)}"
                 f"\nUnknown Payment Date | {_money(value.unknown_payment_date)}"
-                "\nActual Cash Received means the dividend is expected to have been paid according to the official payment date. It does not verify actual broker settlement."
+                "\nCalculated Cash Dividend uses the official amount and payment date. Broker settlement is unverified. Upcoming eligible quantities are estimates."
                 if value.items
                 else ""
             )

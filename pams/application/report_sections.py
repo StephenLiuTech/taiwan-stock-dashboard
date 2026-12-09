@@ -10,6 +10,7 @@ from typing import Protocol
 
 from domain import (
     DailyReportSections,
+    DividendCalendarSection,
     MarketSnapshotSection,
     NewsItem,
     NewsSection,
@@ -29,6 +30,7 @@ from repositories import (
 )
 from repositories.interfaces import CorporateActionRepository
 from services import NewsService, ReportSectionService, TransactionEngine
+from services.dividend_events import reconcile_distributions
 
 LOGGER = logging.getLogger(__name__)
 
@@ -58,7 +60,6 @@ class ReportSectionSettings:
     show_watchlist: bool = True
     show_transactions: bool = True
     event_horizon_days: int = 30
-    dividend_scope: str = "current_year"
     hide_empty_optional_sections: bool = True
     news_limit: int = 5
     risk_single_holding_warning: Decimal = Decimal("0.30")
@@ -116,29 +117,7 @@ class BuildReportSectionsUseCase:
         transactions = self.transactions.list_all()
         names_by_symbol = {item.symbol: item.name for item in holdings}
         allocation = ReportSectionService.allocation(positions, holdings)
-        dividend_start, dividend_end = self._dividend_period(report_date)
-        dividend_values = self.dividends.list_filtered(
-            start_date=dividend_start, end_date=dividend_end
-        )
-        active_keys = {
-            (item.symbol, item.market) for item in holdings if item.quantity > 0
-        }
-        dividend_values = [
-            item
-            for item in dividend_values
-            if (item.symbol, item.market) in active_keys
-        ]
-        eligible = self._eligible_quantities(dividend_values, transactions, holdings)
-        dividend_values = [
-            item
-            for item in dividend_values
-            if eligible.get((item.symbol, item.ex_dividend_date), Decimal("0")) > 0
-        ]
-        dividends = ReportSectionService.dividends(
-            report_date,
-            dividend_values,
-            eligible,
-        )
+        dividends = self.dividend_calendar(report_date, report_date.year)
         if self.settings.hide_empty_optional_sections and not dividends.items:
             dividends_for_report = None
         else:
@@ -237,27 +216,53 @@ class BuildReportSectionsUseCase:
             ),
         )
 
-    def _eligible_quantities(self, dividends, transactions, holdings):
+    def dividend_calendar(self, as_of: date, year: int) -> DividendCalendarSection:
+        values = reconcile_distributions(
+            self.dividends.list_filtered(
+                start_date=date(year, 1, 1), end_date=date(year, 12, 31)
+            )
+        )
+        eligible = self._eligible_quantities(
+            values, self.transactions.list_all(), self.holdings.list_all(), as_of
+        )
+        values = [
+            event
+            for event in values
+            if eligible[(event.market, event.symbol, event.ex_dividend_date)] > 0
+        ]
+        return ReportSectionService.dividends(as_of, values, eligible, year=year)
+
+    def _eligible_quantities(self, dividends, transactions, holdings, as_of=None):
         corporate_actions = getattr(self, "corporate_actions", None)
         transaction_engine = getattr(self, "transaction_engine", TransactionEngine())
         result = {}
         for dividend in dividends:
+            key = (dividend.market, dividend.symbol, dividend.ex_dividend_date)
+            if key in result:
+                continue
+            cutoff = dividend.ex_dividend_date - timedelta(days=1)
+            if as_of is not None:
+                cutoff = min(as_of, cutoff)
             filtered = [
                 item
                 for item in transactions
-                if item.trade_date < dividend.ex_dividend_date
+                if item.trade_date <= cutoff
+                and (item.market, item.symbol) == (dividend.market, dividend.symbol)
             ]
             actions = (
-                corporate_actions.list_filtered(
-                    end_date=dividend.ex_dividend_date - timedelta(days=1)
-                )
+                [
+                    action
+                    for action in corporate_actions.list_filtered(end_date=cutoff)
+                    if (action.market, action.symbol)
+                    == (dividend.market, dividend.symbol)
+                ]
                 if corporate_actions is not None
                 else None
             )
             projected = transaction_engine.project_transaction_holdings(
                 filtered, holdings, actions
             )
-            result[(dividend.symbol, dividend.ex_dividend_date)] = sum(
+            result[key] = sum(
                 (
                     item.quantity
                     for item in projected
@@ -266,15 +271,6 @@ class BuildReportSectionsUseCase:
                 Decimal("0"),
             )
         return result
-
-    def _dividend_period(self, report_date: date):
-        if self.settings.dividend_scope == "current_year":
-            return date(report_date.year, 1, 1), date(report_date.year, 12, 31)
-        if self.settings.dividend_scope == "next_90_days":
-            return report_date, report_date + timedelta(days=90)
-        if self.settings.dividend_scope == "all":
-            return None, None
-        raise ValueError(f"Invalid dividend scope: {self.settings.dividend_scope}")
 
     def _market(self, report_date: date) -> MarketSnapshotSection:
         if self.market_provider is None:

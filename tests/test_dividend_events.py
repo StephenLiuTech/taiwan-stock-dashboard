@@ -2,6 +2,7 @@
 
 # ruff: noqa: ANN001, ANN003, ANN201, ANN202, ANN204
 
+from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 
@@ -25,10 +26,12 @@ from market_data.dividend_payments import (
     RawDividendPayment,
 )
 from market_data.dividends import (
+    CompositeDividendSource,
     RawDividendEvent,
     TPExDividendProvider,
     TPExHistoricalDividendProvider,
     TWSEDividendProvider,
+    TWSEETFDividendProvider,
     TWSEHistoricalDividendProvider,
 )
 from pams.application.dividends import (
@@ -43,6 +46,7 @@ from pams.cli import _format_dividends, main
 from pams.delivery.sections import DailyReportSectionRenderer
 from repositories import SQLiteDividendEventRepository
 from services import ReportSectionService
+from services.annual_pnl_engine import AnnualPnlEngine
 
 
 class Records:
@@ -213,14 +217,14 @@ def test_normalization_missing_payment_duplicate_and_multiple_distributions() ->
 
 
 @pytest.mark.parametrize("bad", ["bad", "1151332"])
-def test_malformed_date_is_rejected(bad: str) -> None:
-    with pytest.raises(ProviderDataError, match="date"):
-        NormalizeDividendEventsUseCase().execute((raw(date_value=bad),))
+def test_malformed_date_does_not_drop_valid_rows(bad: str) -> None:
+    values = NormalizeDividendEventsUseCase().execute((raw(date_value=bad), raw()))
+    assert len(values) == 1
 
 
-def test_malformed_amount_is_rejected() -> None:
-    with pytest.raises(ProviderDataError, match="amount"):
-        NormalizeDividendEventsUseCase().execute((raw(cash="oops"),))
+def test_malformed_amount_preserves_event() -> None:
+    (item,) = NormalizeDividendEventsUseCase().execute((raw(cash="oops"),))
+    assert item.cash_dividend_per_share is None
 
 
 @pytest.mark.parametrize(
@@ -264,7 +268,7 @@ def test_dividend_estimate_decimal_and_renderer() -> None:
     section = ReportSectionService.dividends(
         date(2026, 7, 1),
         [event()],
-        {("2330", date(2026, 7, 27)): Decimal("10.5")},
+        {(Market.TWSE, "2330", date(2026, 7, 27)): Decimal("10.5")},
     )
     assert section.items[0].estimated_cash_dividend == Decimal("52.5")
     rendered = DailyReportSectionRenderer()
@@ -277,7 +281,7 @@ def test_dividend_estimate_decimal_and_renderer() -> None:
     assert "NT$52" in html
     assert "N/A" in html
     assert "Ex-Date" in html
-    assert "Actual Cash Received" in html
+    assert "Calculated Cash Dividend" in html
     assert "Estimated Annual Dividend" in html
     assert "Upcoming Ex-Date" in html
     assert "width:100%;max-width:100%;table-layout:fixed;font-size:11px" in html
@@ -291,7 +295,7 @@ def test_dividend_estimate_decimal_and_renderer() -> None:
     assert calendar_table.count("<col ") == 9
     assert "Dividend Calendar" in text
     assert "Dividend Estimate Summary" in text
-    assert "Actual Cash Received means" in text
+    assert "Calculated Cash Dividend uses" in text
     assert "Estimated Annual Dividend | NT$52" in text
 
 
@@ -308,7 +312,7 @@ def test_dividend_calendar_long_status_cells_allow_wrapping(
     section = ReportSectionService.dividends(
         date(2026, 7, 28),
         [event(payment)],
-        {("2330", date(2026, 7, 27)): Decimal("10.5")},
+        {(Market.TWSE, "2330", date(2026, 7, 27)): Decimal("10.5")},
     )
 
     html = DailyReportSectionRenderer.dividend_calendar_html(
@@ -375,7 +379,7 @@ def test_malformed_complete_payment_dataset_is_rejected() -> None:
             del url, fields
             return "<table><tr><th>公司代號</th><th>公司名稱</th></tr><tr><th>wrong</th></tr></table>"
 
-    with pytest.raises(ProviderDataError, match="fields"):
+    with pytest.raises(ProviderDataError, match="queries unavailable"):
         MOPSDividendPaymentProvider(Market.TWSE, Forms()).fetch(
             ("2330",), date(2026, 1, 1), date(2026, 12, 31)
         )
@@ -410,7 +414,7 @@ def test_payment_matching_is_exact_and_conservative() -> None:
     [
         (date(2026, 7, 1), date(2026, 8, 10), "Upcoming Ex-Date", Decimal("0")),
         (date(2026, 7, 27), date(2026, 8, 10), "Waiting for Payment", Decimal("0")),
-        (date(2026, 8, 10), date(2026, 8, 10), "Paid", Decimal("50")),
+        (date(2026, 8, 10), date(2026, 8, 10), "Payment Date Reached", Decimal("50")),
         (date(2026, 7, 27), None, "Unknown Payment Date", Decimal("0")),
     ],
 )
@@ -419,10 +423,10 @@ def test_dividend_status_boundaries(report_date, payment, expected, actual) -> N
     section = ReportSectionService.dividends(
         report_date,
         [value],
-        {("2330", value.ex_dividend_date): Decimal("10")},
+        {(Market.TWSE, "2330", value.ex_dividend_date): Decimal("10")},
     )
     assert section.items[0].status == expected
-    assert section.items[0].actual_cash_received == actual
+    assert section.items[0].calculated_cash_dividend == actual
     assert section.estimated_annual_dividend == Decimal("50")
 
 
@@ -431,10 +435,10 @@ def test_unavailable_estimate_makes_actual_received_unavailable() -> None:
     section = ReportSectionService.dividends(
         date(2026, 8, 3),
         [value],
-        {("2330", value.ex_dividend_date): Decimal("10")},
+        {(Market.TWSE, "2330", value.ex_dividend_date): Decimal("10")},
     )
     assert section.items[0].estimated_cash_dividend is None
-    assert section.items[0].actual_cash_received is None
+    assert section.items[0].calculated_cash_dividend is None
 
 
 def test_repository_does_not_erase_known_payment_date(connection) -> None:
@@ -534,10 +538,13 @@ def test_dividend_summary_partitions_available_estimates() -> None:
             }
         ),
     ]
-    eligible = {(item.symbol, item.ex_dividend_date): Decimal("10") for item in values}
+    eligible = {
+        (item.market, item.symbol, item.ex_dividend_date): Decimal("10")
+        for item in values
+    }
     result = ReportSectionService.dividends(date(2026, 8, 3), values, eligible)
     assert result.estimated_annual_dividend == Decimal("200")
-    assert result.already_received == Decimal("50")
+    assert result.payment_date_reached == Decimal("50")
     assert result.waiting_for_payment == Decimal("50")
     assert result.unknown_payment_date == Decimal("50")
     assert result.upcoming_ex_date == Decimal("50")
@@ -622,7 +629,7 @@ def test_eligible_quantity_uses_trade_date_before_ex_date_and_partial_sells() ->
     ]
     use_case = object.__new__(BuildReportSectionsUseCase)
     quantities = use_case._eligible_quantities([event()], transactions, [holding])
-    assert quantities[("2330", date(2026, 7, 27))] == Decimal("7")
+    assert quantities[(Market.TWSE, "2330", date(2026, 7, 27))] == Decimal("7")
 
 
 def test_daily_report_hides_dividend_events_before_first_purchase() -> None:
@@ -694,3 +701,229 @@ def test_daily_report_hides_dividend_events_before_first_purchase() -> None:
         date(2026, 11, 20)
     ]
     assert result.dividend_calendar.items[0].eligible_quantity == Decimal("620")
+
+
+def test_etf_date_survives_estimated_or_malformed_cash_and_offline_feed() -> None:
+    class Offline:
+        def fetch(self, *args: object):
+            raise ProviderDataError("offline")
+
+    provider = TWSEETFDividendProvider(
+        Document(
+            {
+                "fields": [
+                    "證券代號",
+                    "證券簡稱",
+                    "除息交易日",
+                    "收益分配基準日",
+                    "收益分配發放日",
+                    "收益分配金額 (每1受益權益單位)",
+                ],
+                "data": [
+                    ["short"],
+                    [
+                        "00919",
+                        "ETF",
+                        "115年12月16日",
+                        "115年12月22日",
+                        "116年01月13日",
+                        None,
+                    ],
+                ],
+            }
+        )
+    )
+    (announcement,) = CompositeDividendSource(Offline(), provider).fetch(
+        date(2026, 1, 1), date(2026, 12, 31)
+    )
+    normalize = NormalizeDividendEventsUseCase().execute
+    (pending,) = normalize(
+        (replace(announcement, cash_dividend_per_share="1.25", cash_is_estimate=True),)
+    )
+    (final,) = normalize((replace(announcement, cash_dividend_per_share="1.20"),))
+    assert pending.source_event_id == final.source_event_id
+    assert pending.record_date == date(2026, 12, 22)
+    assert pending.payment_date == date(2027, 1, 13)
+    assert pending.cash_dividend_per_share is None
+    assert final.cash_dividend_per_share == Decimal("1.20")
+
+
+def test_refresh_merges_partial_rows_and_preserves_same_day_distributions(
+    connection,
+) -> None:
+    repo = SQLiteDividendEventRepository(connection)
+    partial = raw(cash="")
+    first = replace(
+        partial,
+        source="ETF",
+        record_date="1150801",
+        payment_date="1150805",
+        cash_dividend_per_share="1",
+    )
+    second = replace(
+        first,
+        record_date="1150802",
+        payment_date="1150806",
+        cash_dividend_per_share="2",
+    )
+
+    class Transactions:
+        def list_all(self):
+            return [
+                Transaction(
+                    symbol="2330",
+                    market=Market.TWSE,
+                    currency=Currency.TWD,
+                    trade_date=date(2026, 1, 1),
+                    settlement_date=date(2026, 1, 2),
+                    transaction_type=TransactionType.BUY,
+                    quantity=Decimal(1),
+                    price=Decimal(1),
+                )
+            ]
+
+    class Holdings:
+        def list_all(self):
+            return []
+
+    class Provider:
+        rows = (partial,)
+
+        def fetch(self, *args: object):
+            return self.rows
+
+    provider = Provider()
+    use_case = DividendEventUseCase(
+        provider, repo, Holdings(), transactions=Transactions()
+    )
+    use_case.update()
+    provider.rows = (first,)
+    use_case.update()
+    use_case.update()
+    assert len(repo.list_filtered()) == 1
+    provider.rows = (first, second)
+    use_case.update()
+    use_case.update()
+    assert {item.cash_dividend_per_share for item in repo.list_filtered()} == {
+        Decimal(1),
+        Decimal(2),
+    }
+
+
+def test_historical_calendar_includes_closed_positions_and_keeps_markets_separate(
+    connection,
+) -> None:
+    repo = SQLiteDividendEventRepository(connection)
+    entries = [
+        raw(market=market, date_value=day, cash="1")
+        for market in (Market.TWSE, Market.TPEX)
+        for day in ("1141231", "1150101", "1151231", "1160101")
+    ]
+    dividends = list(NormalizeDividendEventsUseCase().execute(tuple(entries)))
+    repo.upsert_many(dividends)
+
+    class Transactions:
+        def list_all(self):
+            return [
+                Transaction(
+                    symbol="2330",
+                    market=market,
+                    currency=Currency.TWD,
+                    trade_date=day,
+                    settlement_date=day,
+                    transaction_type=side,
+                    quantity=Decimal(quantity),
+                    price=Decimal(10),
+                )
+                for market, day, side, quantity in (
+                    (Market.TWSE, date(2025, 12, 1), TransactionType.BUY, 5),
+                    (Market.TPEX, date(2025, 12, 1), TransactionType.BUY, 3),
+                    (Market.TWSE, date(2026, 6, 1), TransactionType.SELL, 5),
+                )
+            ]
+
+    use_case = BuildReportSectionsUseCase(
+        Empty(), Transactions(), repo, Empty(), Empty(), ReportSectionSettings()
+    )
+    history = use_case.dividend_calendar(date(2027, 1, 3), 2026)
+    assert sorted((i.ex_dividend_date, i.eligible_quantity) for i in history.items) == [
+        (date(2026, 1, 1), 3),
+        (date(2026, 1, 1), 5),
+        (date(2026, 12, 31), 3),
+    ]
+    assert len(use_case.dividend_calendar(date(2027, 1, 3), 2025).items) == 2
+    future = use_case.dividend_calendar(date(2026, 10, 1), 2026)
+    assert future.items[-1].quantity_is_estimated
+    cross_year = dividends[0].model_copy(update={"payment_date": date(2027, 1, 3)})
+    duplicate = cross_year.model_copy(update={"source_event_id": "other-feed"})
+    engine = AnnualPnlEngine()
+    assert (
+        engine._dividends(
+            date(2026, 12, 31),
+            Transactions().list_all(),
+            [cross_year, duplicate],
+            {},
+            None,
+        )
+        == 0
+    )
+    assert engine._dividends(
+        date(2027, 1, 3), Transactions().list_all(), [cross_year, duplicate], {}, None
+    ) == Decimal(3)
+
+
+class Empty:
+    def list_all(self):
+        return []
+
+
+def test_conflicting_cash_observations_are_preserved_and_not_recognized() -> None:
+    payment = date(2026, 8, 5)
+    precise = event(payment)
+    conflict = precise.model_copy(
+        update={
+            "source_event_id": "conflicting",
+            "cash_dividend_per_share": Decimal("7"),
+        }
+    )
+    from services.dividend_events import (
+        recognizable_distributions,
+        reconcile_distributions,
+    )
+
+    observations = reconcile_distributions([precise, conflict])
+    assert len(observations) == 2
+    assert list(recognizable_distributions(observations)) == []
+
+
+def test_annual_snapshot_preview_changes_only_dividend_and_total_pnl() -> None:
+    purchase = Transaction(
+        symbol="2330",
+        market=Market.TWSE,
+        currency=Currency.TWD,
+        trade_date=date(2026, 5, 1),
+        settlement_date=date(2026, 5, 4),
+        transaction_type=TransactionType.BUY,
+        quantity=Decimal("3"),
+        price=Decimal("10"),
+    )
+    before = event()
+    after = before.model_copy(update={"payment_date": date(2026, 8, 5)})
+    engine = AnnualPnlEngine()
+    day = date(2026, 8, 5)
+    baseline = engine.calculate(day, [purchase], Decimal("2"), [before], [], {})
+    corrected = engine.calculate(day, [purchase], Decimal("2"), [before, after], [], {})
+    assert corrected.dividend_income_ytd - baseline.dividend_income_ytd == Decimal("15")
+    assert corrected.total_pnl_ytd - baseline.total_pnl_ytd == Decimal("15")
+    assert corrected.unrealized_pnl == baseline.unrealized_pnl
+
+
+def test_conflicting_mops_payment_dates_require_review() -> None:
+    cash_event = event()
+    first = RawDividendPayment("2330", Market.TWSE, "Co", "115/07/27", "115/08/05", "5")
+    second = replace(first, payment_date="115/08/06")
+    rows, count = DividendEventUseCase._enrich_payment_dates(
+        [cash_event], (first, second)
+    )
+    assert rows == [cash_event]
+    assert count == 0

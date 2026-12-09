@@ -992,12 +992,16 @@ class SQLiteDividendEventRepository:
                 symbol=excluded.symbol, market=excluded.market, name=excluded.name,
                 dividend_year=excluded.dividend_year,
                 ex_dividend_date=excluded.ex_dividend_date,
-                record_date=excluded.record_date,
+                record_date=COALESCE(excluded.record_date, dividend_events.record_date),
                 payment_date=COALESCE(
                     excluded.payment_date, dividend_events.payment_date
                 ),
-                cash_dividend_per_share=excluded.cash_dividend_per_share,
-                stock_dividend_per_share=excluded.stock_dividend_per_share,
+                cash_dividend_per_share=COALESCE(
+                    excluded.cash_dividend_per_share, dividend_events.cash_dividend_per_share
+                ),
+                stock_dividend_per_share=COALESCE(
+                    excluded.stock_dividend_per_share, dividend_events.stock_dividend_per_share
+                ),
                 source=excluded.source,
                 source_updated_at=excluded.source_updated_at,
                 fetched_at=excluded.fetched_at""",

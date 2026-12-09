@@ -66,9 +66,10 @@ class DividendCalendarItem:
     dividend_per_share: Decimal | None
     eligible_quantity: Decimal
     estimated_cash_dividend: Decimal | None
-    actual_cash_received: Decimal | None
+    calculated_cash_dividend: Decimal | None
     status: str
     source_status: str
+    quantity_is_estimated: bool = False
 
 
 @dataclass(frozen=True)
@@ -77,7 +78,7 @@ class DividendCalendarSection:
     status: str = "No persisted dividend events"
     hide_when_empty: bool = True
     estimated_annual_dividend: Decimal = Decimal("0")
-    already_received: Decimal = Decimal("0")
+    payment_date_reached: Decimal = Decimal("0")
     waiting_for_payment: Decimal = Decimal("0")
     upcoming_ex_date: Decimal = Decimal("0")
     unknown_payment_date: Decimal = Decimal("0")
