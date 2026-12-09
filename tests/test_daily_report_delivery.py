@@ -466,15 +466,15 @@ def test_portfolio_summary_omits_expected_annual_dividend_card_and_text() -> Non
         dividend_per_share=Decimal("6"),
         eligible_quantity=Decimal("1000"),
         estimated_cash_dividend=Decimal("6000"),
-        actual_cash_received=Decimal("6000"),
-        status="Paid",
+        calculated_cash_dividend=Decimal("6000"),
+        status="Payment Date Reached",
         source_status="official",
     )
     sections = DailyReportSections(
         dividend_calendar=DividendCalendarSection(
             items=(item,),
             estimated_annual_dividend=Decimal("9000"),
-            already_received=Decimal("6000"),
+            payment_date_reached=Decimal("6000"),
         )
     )
     rendered = DailyEmailReportRenderer().render(replace(report, sections=sections))
@@ -2312,3 +2312,19 @@ def test_real_delivery_repository_keeps_original_and_all_manual_attempts(
             "SELECT status,error_message FROM report_deliveries WHERE report_type LIKE '%:manual:%' ORDER BY status"
         )
     ] == [("FAILED", "RuntimeError"), ("SENT", None)]
+
+
+def test_calendar_uses_report_year_when_year_end_valuation_is_reused() -> None:
+    valuation = snapshot(date(2026, 12, 31))
+    accounting_date = date(2027, 1, 1)
+    case, _, _, _ = use_case(value=valuation)
+
+    def build_sections(
+        valuation_date: date, *args: object, dividend_as_of: date, **kwargs: object
+    ) -> DailyReportSections:
+        assert valuation_date == valuation.snapshot_date
+        assert dividend_as_of == accounting_date
+        return DailyReportSections()
+
+    case._section_builder = SimpleNamespace(execute=build_sections)
+    case._build_report(valuation, valuation.snapshot_date, accounting_date)

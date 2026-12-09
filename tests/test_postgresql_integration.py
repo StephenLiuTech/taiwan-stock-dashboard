@@ -387,3 +387,46 @@ def test_runtime_under_postgresql_role_without_ddl(
             admin.execute(sql.SQL("DROP ROLE {}").format(name))
         admin.close()
         get_settings.cache_clear()
+
+
+def test_postgresql_dividend_upsert_preserves_published_fields(
+    postgresql_url: str,
+) -> None:
+    from domain import DividendEvent
+    from repositories.postgresql import PostgreSQLDividendEventRepository
+
+    with psycopg.connect(postgresql_url) as raw:
+        raw.execute(POSTGRESQL_SCHEMA)
+        repo = PostgreSQLDividendEventRepository(PostgreSQLConnection(raw))
+        final = DividendEvent(
+            source_event_id="synthetic-etf",
+            symbol="0050",
+            market=Market.TWSE,
+            name="Synthetic ETF",
+            dividend_year=2026,
+            ex_dividend_date=date(2026, 12, 31),
+            record_date=date(2027, 1, 5),
+            payment_date=date(2027, 1, 15),
+            cash_dividend_per_share=Decimal("1.2345"),
+            source="synthetic official ETF feed",
+        )
+        partial = final.model_copy(
+            update={
+                "record_date": None,
+                "cash_dividend_per_share": None,
+                "payment_date": None,
+            }
+        )
+        repo.upsert_many([final])
+        repo.upsert_many([partial])
+        repo.upsert_many([partial])
+        (saved,) = repo.list_filtered()
+        assert (
+            saved.record_date,
+            saved.payment_date,
+            saved.cash_dividend_per_share,
+        ) == (
+            final.record_date,
+            final.payment_date,
+            final.cash_dividend_per_share,
+        )

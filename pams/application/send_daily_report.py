@@ -744,6 +744,7 @@ class SendDailyReportUseCase:
                 total_market_value=snapshot.total_market_value,
                 net_asset_value=snapshot.net_asset_value,
                 liability_ratio=snapshot.leverage_ratio,
+                dividend_as_of=accounting_limit or snapshot.snapshot_date,
             )
             if self._section_builder is not None
             else DailyReportSections()

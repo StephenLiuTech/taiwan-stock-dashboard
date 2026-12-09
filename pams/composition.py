@@ -33,6 +33,7 @@ from market_data.dividends import (
     TPExDividendProvider,
     TPExHistoricalDividendProvider,
     TWSEDividendProvider,
+    TWSEETFDividendProvider,
     TWSEHistoricalDividendProvider,
 )
 from market_data.engine import MarketDataEngine
@@ -131,6 +132,7 @@ class ApplicationContext:
     bootstrap_import: BootstrapImportUseCase | None = None
     reconcile_broker: ReconcileBrokerUseCase | None = None
     import_broker: ImportBrokerUseCase | None = None
+    transaction_engine: TransactionEngine | None = None
     environment: str | None = None
     database_backend: str | None = None
     database_schema_version: int | None = None
@@ -428,7 +430,6 @@ def compose_daily_report(
                     show_watchlist=settings.report_show_watchlist,
                     show_transactions=settings.report_show_transactions,
                     event_horizon_days=settings.report_event_horizon_days,
-                    dividend_scope=settings.report_dividend_scope,
                     hide_empty_optional_sections=(
                         settings.report_hide_empty_optional_sections
                     ),
@@ -441,11 +442,7 @@ def compose_daily_report(
                 ),
                 liabilities=context.repositories.liabilities,
                 corporate_actions=context.repositories.corporate_actions,
-                transaction_engine=TransactionEngine(
-                    context.repositories.corporate_actions.list_all(),
-                    context.repositories.lot_allocations.list_all(),
-                    context.repositories.transaction_cost_pool_openings.list_all(),
-                ),
+                transaction_engine=context.transaction_engine,
                 margin_positions=context.repositories.margin_positions,
             ),
             annual_pnl=context.annual_pnl,
@@ -692,6 +689,13 @@ def _compose(
         dividend_provider = OfficialDividendProvider(
             CompositeDividendSource(
                 TWSEDividendProvider(latest_transport(Market.TWSE)),
+                TWSEETFDividendProvider(
+                    UrllibJSONDocumentTransport(
+                        timeout_seconds=settings.market_http_timeout_seconds,
+                        attempts=settings.market_http_attempts,
+                        provider_name="TWSE ETF distributions",
+                    )
+                ),
                 TWSEHistoricalDividendProvider(
                     UrllibJSONDocumentTransport(
                         timeout_seconds=settings.market_http_timeout_seconds,
@@ -836,6 +840,7 @@ def _compose(
             database_backend=database.backend,
             database_schema_version=schema_version,
             repositories=repositories,
+            transaction_engine=transaction_engine,
             engine=engine,
             database_path=database_path,
             calendar=calendar,
@@ -911,6 +916,7 @@ def _compose(
                 repositories.dividend_events,
                 holdings,
                 dividend_payment_provider,
+                transaction_repository,
             ),
             bootstrap_import=BootstrapImportUseCase(
                 holdings, transaction_repository, transaction_engine

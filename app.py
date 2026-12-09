@@ -3,10 +3,16 @@
 import argparse
 import traceback
 from collections.abc import Sequence
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import streamlit as st
 
+from pams.application.report_sections import (
+    BuildReportSectionsUseCase,
+    ReportSectionSettings,
+)
 from pams.composition import compose_operations
 from pams.dashboard import render_dashboard
 from pams.dashboard.system_information import render_system_information
@@ -37,6 +43,64 @@ def main(argv: Sequence[str] | None = None) -> None:
                 application.valuate_portfolio,
                 application.analyze_portfolio,
             )
+            if application.repositories is not None:
+                repositories = application.repositories
+                today = datetime.now(ZoneInfo("Asia/Taipei")).date()
+                with st.expander("Dividend Calendar"):
+                    year = st.number_input(
+                        "Ex-Date Year",
+                        min_value=1900,
+                        max_value=today.year,
+                        value=today.year,
+                        step=1,
+                    )
+                    calendar = BuildReportSectionsUseCase(
+                        repositories.holdings,
+                        repositories.transactions,
+                        repositories.dividend_events,
+                        repositories.price_quotes,
+                        repositories.watchlist,
+                        ReportSectionSettings(),
+                        corporate_actions=repositories.corporate_actions,
+                        transaction_engine=application.transaction_engine,
+                    ).dividend_calendar(today, int(year))
+                    if calendar.items:
+                        st.dataframe(
+                            [
+                                {
+                                    "Ex-Date": item.ex_dividend_date.isoformat(),
+                                    "Payment Date": str(item.payment_date or "N/A"),
+                                    "Symbol": item.symbol,
+                                    "Name": item.name,
+                                    "Official Cash / Share": (
+                                        str(item.dividend_per_share)
+                                        if item.dividend_per_share is not None
+                                        else "N/A"
+                                    ),
+                                    "Eligible Quantity": str(item.eligible_quantity),
+                                    "Quantity Basis": (
+                                        "Estimated"
+                                        if item.quantity_is_estimated
+                                        else "Historical"
+                                    ),
+                                    "Estimated Cash Dividend": (
+                                        str(item.estimated_cash_dividend)
+                                        if item.estimated_cash_dividend is not None
+                                        else "N/A"
+                                    ),
+                                    "Calculated Cash Dividend": (
+                                        str(item.calculated_cash_dividend)
+                                        if item.calculated_cash_dividend is not None
+                                        else "N/A"
+                                    ),
+                                    "Status": item.status,
+                                }
+                                for item in calendar.items
+                            ],
+                            hide_index=True,
+                        )
+                    else:
+                        st.caption("No eligible dividend events for this year.")
     except Exception as error:
         st.title("PAMS")
         st.caption("Personal Asset Management System")

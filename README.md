@@ -223,11 +223,13 @@ After Holdings it renders, in a stable order, Allocation, Market Snapshot,
 Upcoming Events, Dividend Calendar, AI News, Semiconductor News, Insights,
 Risk Monitor, Watchlist, and the report-date Transaction Summary. Each section
 can be switched independently with `PAMS_REPORT_SHOW_*`; the event horizon and
-news limit default to 30 days and five items. The Dividend Calendar defaults to
-the report's full calendar year with
-`PAMS_REPORT_DIVIDEND_SCOPE=current_year`; `next_90_days` and `all` are also
-supported. The deprecated `PAMS_REPORT_DIVIDEND_HORIZON_DAYS` is ignored; when
-the new setting is absent, `current_year` remains the default. Risk warnings default to 30% for
+news limit default to 30 days and five items. The Dividend Calendar shows
+the report year from January 1 to December 31 by ex-date, including closed
+positions with historical eligibility. The Dashboard offers a year selector.
+Upcoming quantities are estimates. Cash per share comes from official sources.
+Calculated Cash Dividend uses the announced payment date; broker settlement is
+unverified. Annual P&L recognizes eligible formal distributions in their
+payment year. Legacy dividend scope settings are ignored. Risk warnings default to 30% for
 one holding, 70% for the top three, and 80% for one market.
 
 Allocation, insights, risk, persisted/manual dividends, watchlist, and

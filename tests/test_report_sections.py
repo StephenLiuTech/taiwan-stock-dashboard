@@ -132,19 +132,19 @@ def test_dividend_insights_use_derived_annual_summary() -> None:
                 Decimal("1500"),
                 Decimal("9000"),
                 Decimal("9000"),
-                "Paid",
+                "Payment Date Reached",
                 "official",
             ),
         ),
         estimated_annual_dividend=Decimal("12000"),
-        already_received=Decimal("9000"),
+        payment_date_reached=Decimal("9000"),
     )
     result = ReportSectionService.insights(
         PortfolioAllocationSection((), (), (), ()), [], Decimal("0"), dividend
     )
     assert result.insights == (
         "Largest expected dividend: 2330 NT$9,000",
-        "Already received: NT$9,000",
+        "Payment date reached: NT$9,000",
         "Remaining expected this year: NT$3,000",
     )
 
@@ -519,30 +519,6 @@ def test_optional_provider_failure_is_isolated(caplog) -> None:
     assert result.market_snapshot.items == ()
     assert "provider failure" in result.market_snapshot.status
     assert "optional report section failed" in caplog.text
-
-
-def test_dividend_scope_periods_cover_current_year_next_90_and_all() -> None:
-    report_date = date(2026, 8, 3)
-
-    def use_case(scope):
-        return BuildReportSectionsUseCase(
-            _ListRepository(),
-            _ListRepository(),
-            _ListRepository(),
-            _Quotes(),
-            _ListRepository(),
-            ReportSectionSettings(dividend_scope=scope),
-        )
-
-    assert use_case("current_year")._dividend_period(report_date) == (
-        date(2026, 1, 1),
-        date(2026, 12, 31),
-    )
-    assert use_case("next_90_days")._dividend_period(report_date) == (
-        report_date,
-        report_date + timedelta(days=90),
-    )
-    assert use_case("all")._dividend_period(report_date) == (None, None)
 
 
 def test_section_settings_can_disable_every_section() -> None:

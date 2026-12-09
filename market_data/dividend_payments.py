@@ -1,5 +1,6 @@
 """Official MOPS cash-dividend payment-date adapter."""
 
+import logging
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal, InvalidOperation
@@ -72,25 +73,36 @@ class MOPSDividendPaymentProvider:
     ) -> tuple[RawDividendPayment, ...]:
         years = range(start_date.year, end_date.year + 1)
         values: list[RawDividendPayment] = []
+        available = False
         for symbol in sorted(set(symbols)):
             for year in years:
-                html = self.transport.post_form(
-                    MOPS_DIVIDEND_ANNOUNCEMENTS_URL,
-                    {
-                        "step": "1",
-                        "firstin": "true",
-                        "off": "1",
-                        "TYPEK": "sii" if self.market is Market.TWSE else "otc",
-                        "co_id_1": symbol,
-                        "co_id_2": symbol,
-                        "year": str(year - 1911),
-                        "month": "",
-                        "b_date": "",
-                        "e_date": "",
-                        "type": "3",
-                    },
-                )
-                values.extend(self._parse(html))
+                try:
+                    html = self.transport.post_form(
+                        MOPS_DIVIDEND_ANNOUNCEMENTS_URL,
+                        {
+                            "step": "1",
+                            "firstin": "true",
+                            "off": "1",
+                            "TYPEK": "sii" if self.market is Market.TWSE else "otc",
+                            "co_id_1": symbol,
+                            "co_id_2": symbol,
+                            "year": str(year - 1911),
+                            "month": "",
+                            "b_date": "",
+                            "e_date": "",
+                            "type": "3",
+                        },
+                    )
+                    values.extend(self._parse(html))
+                    available = True
+                except ProviderDataError:
+                    logging.getLogger(__name__).warning(
+                        "MOPS dividend payment query unavailable: %s/%s",
+                        self.market.value,
+                        symbol,
+                    )
+        if symbols and not available:
+            raise ProviderDataError("MOPS dividend payment queries unavailable")
         return tuple(values)
 
     def _parse(self, html: str) -> list[RawDividendPayment]:
@@ -124,7 +136,11 @@ class MOPSDividendPaymentProvider:
             payment = row[11]
             if not ex_date or not payment:
                 continue
-            cash_values = (row[7], row[8])
+            try:
+                cash = self._cash_total((row[7], row[8]))
+            except ProviderDataError:
+                cash = ""
+
             results.append(
                 RawDividendPayment(
                     row[0],
@@ -132,7 +148,7 @@ class MOPSDividendPaymentProvider:
                     row[1],
                     ex_date,
                     payment,
-                    self._cash_total(cash_values),
+                    cash,
                 )
             )
         return results
@@ -166,10 +182,18 @@ class OfficialDividendPaymentProvider:
         start_date: date,
         end_date: date,
     ) -> tuple[RawDividendPayment, ...]:
-        return tuple(
-            item
-            for market, provider in self.providers.items()
-            for item in provider.fetch(
-                symbols_by_market.get(market, ()), start_date, end_date
-            )
-        )
+        values = []
+        errors = 0
+        requested = 0
+        for market, provider in self.providers.items():
+            symbols = symbols_by_market.get(market, ())
+            if not symbols:
+                continue
+            requested += 1
+            try:
+                values.extend(provider.fetch(symbols, start_date, end_date))
+            except ProviderDataError:
+                errors += 1
+        if requested and errors == requested:
+            raise ProviderDataError("MOPS payment sources unavailable")
+        return tuple(values)

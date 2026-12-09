@@ -17,6 +17,7 @@ from domain import (
     Transaction,
     TransactionType,
 )
+from services.dividend_events import recognizable_distributions
 from services.transaction_engine import TransactionEngine
 
 BROKER_INTEREST_REVERSAL_PREFIX = "broker-financing-interest-reversal:"
@@ -261,7 +262,7 @@ class AnnualPnlEngine:
         corporate_actions: list[CorporateAction] | None,
     ) -> Decimal:
         total = Decimal("0")
-        for event in dividends:
+        for event in recognizable_distributions(dividends):
             if (
                 event.payment_date is None
                 or event.payment_date.year != snapshot_date.year
@@ -274,12 +275,14 @@ class AnnualPnlEngine:
                     item
                     for item in transactions
                     if item.trade_date < event.ex_dividend_date
+                    and (item.market, item.symbol) == (event.market, event.symbol)
                 ],
                 (
                     [
                         item
                         for item in corporate_actions
                         if item.effective_date < event.ex_dividend_date
+                        and (item.market, item.symbol) == (event.market, event.symbol)
                     ]
                     if corporate_actions is not None
                     else None

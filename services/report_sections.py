@@ -350,9 +350,9 @@ class ReportSectionService:
                     (
                         f"Largest expected dividend: {largest.symbol} "
                         f"NT${largest.estimated_cash_dividend:,.0f}",
-                        f"Already received: NT${dividends.already_received:,.0f}",
+                        f"Payment date reached: NT${dividends.payment_date_reached:,.0f}",
                         "Remaining expected this year: "
-                        f"NT${dividends.estimated_annual_dividend - dividends.already_received:,.0f}",
+                        f"NT${dividends.estimated_annual_dividend - dividends.payment_date_reached:,.0f}",
                     )
                 )
         return PortfolioInsightsSection(tuple(insights))
@@ -478,8 +478,12 @@ class ReportSectionService:
     def dividends(
         report_date: date,
         dividends: list[DividendEvent],
-        eligible_quantities: dict[tuple[str, date], Decimal],
+        eligible_quantities: dict[tuple[Market, str, date], Decimal],
+        *,
+        year: int | None = None,
     ) -> DividendCalendarSection:
+        year = report_date.year if year is None else year
+
         def status(value: DividendEvent) -> str:
             if report_date < value.ex_dividend_date:
                 return "Upcoming Ex-Date"
@@ -487,11 +491,11 @@ class ReportSectionService:
                 return "Unknown Payment Date"
             if report_date < value.payment_date:
                 return "Waiting for Payment"
-            return "Paid"
+            return "Payment Date Reached"
 
         def estimated(value: DividendEvent) -> Decimal | None:
             quantity = eligible_quantities.get(
-                (value.symbol, value.ex_dividend_date), Decimal("0")
+                (value.market, value.symbol, value.ex_dividend_date), Decimal("0")
             )
             return (
                 quantity * value.cash_dividend_per_share
@@ -517,23 +521,28 @@ class ReportSectionService:
                 (
                     "Cash dividend"
                     if item.cash_dividend_per_share is not None
-                    else "Stock dividend"
+                    else (
+                        "Stock dividend"
+                        if item.stock_dividend_per_share
+                        else "Distribution pending"
+                    )
                 ),
                 item.cash_dividend_per_share,
                 eligible_quantities.get(
-                    (item.symbol, item.ex_dividend_date), Decimal("0")
+                    (item.market, item.symbol, item.ex_dividend_date), Decimal("0")
                 ),
                 estimated(item),
                 actual(item),
                 status(item),
                 item.source,
+                report_date < item.ex_dividend_date,
             )
             for item in sorted(
                 dividends, key=lambda value: (value.ex_dividend_date, value.symbol)
             )
         )
         totals = {
-            "Paid": Decimal("0"),
+            "Payment Date Reached": Decimal("0"),
             "Waiting for Payment": Decimal("0"),
             "Unknown Payment Date": Decimal("0"),
             "Upcoming Ex-Date": Decimal("0"),
@@ -541,7 +550,7 @@ class ReportSectionService:
         annual = Decimal("0")
         for item in items:
             if (
-                item.ex_dividend_date.year == report_date.year
+                item.ex_dividend_date.year == year
                 and item.estimated_cash_dividend is not None
             ):
                 annual += item.estimated_cash_dividend
@@ -549,12 +558,12 @@ class ReportSectionService:
         return DividendCalendarSection(
             items,
             estimated_annual_dividend=annual,
-            already_received=sum(
+            payment_date_reached=sum(
                 (
-                    item.actual_cash_received
+                    item.calculated_cash_dividend
                     for item in items
-                    if item.ex_dividend_date.year == report_date.year
-                    and item.actual_cash_received is not None
+                    if item.ex_dividend_date.year == year
+                    and item.calculated_cash_dividend is not None
                 ),
                 Decimal("0"),
             ),
