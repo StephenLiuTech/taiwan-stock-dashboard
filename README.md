@@ -466,11 +466,24 @@ never relabels prices.
 
 Official HTTP reads use one bounded retry policy shared by latest and
 historical providers. PAMS completely reads the response bytes before decoding
-JSON and retries only incomplete reads, transient connection failures, and
-HTTP 429/500/502/503/504/520. The default is four total attempts with exponential
+JSON and retries incomplete reads, invalid JSON, transient connection failures,
+and HTTP 429 or 5xx. The default is four total attempts with exponential
 backoff and jitter. Configure `PAMS_MARKET_HTTP_TIMEOUT_SECONDS` and
-`PAMS_MARKET_HTTP_ATTEMPTS` (maximum 4) when needed. Complete malformed or
-semantically invalid datasets and source-date mismatches are not retried.
+`PAMS_MARKET_HTTP_ATTEMPTS` (maximum 4) when needed. Valid JSON with an invalid schema and
+source-date mismatches are not retried. Retry logs report the endpoint path,
+HTTP status, media type and an approximate response format when available.
+
+After bounded transient HTTP retries, automatic Daily Report can reuse the
+latest complete persisted portfolio valuation when holdings, costs and
+liabilities still match. The email labels the affected source and saved
+valuation, quote and FX dates. It does not create a replacement market
+snapshot or label the older valuation as a new close. When the persisted
+valuation cannot safely represent the current portfolio, report generation
+fails. The Resend configuration attempts one separate, attachment-free
+failure notice per report date and recipient once the report workflow is
+composed. The notice claim survives ambiguous delivery errors. Dry runs send
+no notice. Syntactically valid payloads with invalid schemas fail validation
+without transport retries.
 
 Manual prior-date mode uses official historical date-query providers. For the
 local current date, TPEx first uses its official structured OpenAPI completed-

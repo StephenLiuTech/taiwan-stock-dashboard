@@ -16,7 +16,6 @@ from urllib.request import Request, urlopen
 from market_data.exceptions import ProviderDataError, TemporaryProviderUnavailableError
 
 JSONRecord = Mapping[str, object]
-TRANSIENT_HTTP_STATUS_CODES = frozenset({429, 500, 502, 503, 504, 520})
 MAX_HTTP_ATTEMPTS = 4
 _TRANSIENT_ERRNOS = frozenset(
     {
@@ -69,7 +68,7 @@ def _is_transient_url_error(error: URLError) -> bool:
 
 def _is_transient_transport_error(error: BaseException) -> bool:
     if isinstance(error, HTTPError):
-        return error.code in TRANSIENT_HTTP_STATUS_CODES
+        return error.code == 429 or 500 <= error.code < 600
     if isinstance(error, URLError):
         return _is_transient_url_error(error)
     return isinstance(
@@ -109,45 +108,86 @@ class _UrllibJSONTransportBase:
         self._jitter = jitter
 
     def _get_payload(self, url: str, user_agent: str) -> object:
-        body = self._read_complete_body(url, user_agent)
-        try:
-            decoded = body.decode("utf-8-sig")
-            return json.loads(decoded)
-        except (UnicodeDecodeError, json.JSONDecodeError) as error:
-            raise ProviderDataError(
-                f"{self.provider_name} returned invalid JSON"
-            ) from error
+        return self._read_complete_body(
+            url, user_agent, decode=lambda body: json.loads(body.decode("utf-8-sig"))
+        )
 
-    def _read_complete_body(
-        self, url: str, user_agent: str, data: bytes | None = None
-    ) -> bytes:
+    def _read_complete_body[T](
+        self,
+        url: str,
+        user_agent: str,
+        data: bytes | None = None,
+        *,
+        decode: Callable[[bytes], T] = lambda body: body,
+    ) -> T:
         request = Request(url, data=data, headers={"User-Agent": user_agent})
-        endpoint_host = urlsplit(url).hostname or "official endpoint"
+        endpoint = urlsplit(url)
+        endpoint_name = f"{endpoint.hostname}{endpoint.path}"
         for attempt in range(1, self.attempts + 1):
+            status = None
+            content_type = None
+            body_format = None
             try:
                 with self._opener(
                     request, timeout=self.timeout_seconds
                 ) as response:  # noqa: S310
-                    return response.read()
+                    status = getattr(response, "status", None)
+                    headers = getattr(response, "headers", None)
+                    content_type = (
+                        headers.get_content_type() if headers is not None else None
+                    )
+                    body = response.read()
+                    prefix = body[:128].lstrip()
+                    body_format = (
+                        "empty"
+                        if not body
+                        else (
+                            "markup"
+                            if prefix.startswith(b"<")
+                            else (
+                                "json-like"
+                                if prefix.startswith((b"{", b"["))
+                                else "other"
+                            )
+                        )
+                    )
+                    return decode(body)
             except Exception as error:
-                if not _is_transient_transport_error(error):
+                invalid_json = isinstance(
+                    error, (UnicodeDecodeError, json.JSONDecodeError)
+                )
+                if isinstance(error, HTTPError):
+                    status = error.code
+                    content_type = (
+                        error.headers.get("Content-Type") if error.headers else None
+                    )
+                if not invalid_json and not _is_transient_transport_error(error):
                     raise ProviderDataError(
                         f"{self.provider_name} HTTP request failed: "
                         f"{type(error).__name__}"
                     ) from error
                 _LOGGER.warning(
                     "Transient market-data transport failure: "
-                    "provider=%s endpoint_host=%s attempt=%d/%d error=%s",
+                    "provider=%s endpoint=%s attempt=%d/%d error=%s status=%s content_type=%s body_format=%s",
                     self.provider_name,
-                    endpoint_host,
+                    endpoint_name,
                     attempt,
                     self.attempts,
                     type(error).__name__,
+                    status,
+                    content_type,
+                    body_format,
                 )
                 if attempt == self.attempts:
+                    if invalid_json:
+                        raise TemporaryProviderUnavailableError(
+                            f"{self.provider_name} returned invalid JSON after {self.attempts} attempts",
+                            provider=self.provider_name,
+                        ) from error
                     raise TemporaryProviderUnavailableError(
                         f"{self.provider_name} HTTP request failed after "
-                        f"{self.attempts} attempts: {type(error).__name__}"
+                        f"{self.attempts} attempts: {type(error).__name__}",
+                        provider=self.provider_name,
                     ) from error
                 self._sleeper((2 ** (attempt - 1)) + self._jitter())
         raise AssertionError("unreachable")

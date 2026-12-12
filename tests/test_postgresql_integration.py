@@ -430,3 +430,55 @@ def test_postgresql_dividend_upsert_preserves_published_fields(
             final.payment_date,
             final.cash_dividend_per_share,
         )
+
+
+def test_postgresql_market_failure_has_one_notice_and_no_snapshot(
+    postgresql_url: str,
+) -> None:
+    from market_data.exceptions import TemporaryProviderUnavailableError
+    from pams.application import DailyReportSnapshotMissingError, SendDailyReportUseCase
+    from pams.delivery import DailyEmailReportRenderer
+    from repositories.provider import create_repositories
+
+    class FailedUpdate:
+        def execute(self, *, dry_run: bool, force: bool) -> None:
+            raise TemporaryProviderUnavailableError("invalid JSON", provider="TPEx")
+
+    class Mail:
+        def __init__(self) -> None:
+            self.subjects: list[str] = []
+
+        def send(self, envelope: EmailEnvelope) -> None:
+            self.subjects.append(envelope.subject)
+
+    with psycopg.connect(postgresql_url) as raw:
+        raw.execute(POSTGRESQL_SCHEMA)
+        raw.commit()
+        r = create_repositories("postgresql", PostgreSQLConnection(raw))
+        transport = Mail()
+        report = SendDailyReportUseCase(
+            FailedUpdate(),
+            r.daily_snapshots,
+            r.position_snapshots,
+            r.holdings,
+            r.report_deliveries,
+            DailyEmailReportRenderer(),
+            transport,
+            "sender@example.test",
+            "recipient@example.test",
+            today=lambda: date(2026, 12, 11),
+            notify_failures=True,
+        )
+        for _ in range(2):
+            with pytest.raises(DailyReportSnapshotMissingError):
+                report.execute()
+        assert transport.subjects == ["PAMS Daily Report failed - 2026-12-11"]
+        assert raw.execute(
+            "select report_type, status from report_deliveries"
+        ).fetchall() == [("daily_portfolio:failure-notice", "SENT")]
+        assert raw.execute("select count(*) from daily_snapshots").fetchone() == (0,)
+        assert raw.execute("select count(*) from position_snapshots").fetchone() == (0,)
+        assert raw.execute("select count(*) from annual_pnl_snapshots").fetchone() == (
+            0,
+        )
+        assert raw.execute("select count(*) from price_quotes").fetchone() == (0,)

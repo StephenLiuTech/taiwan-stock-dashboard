@@ -41,8 +41,10 @@ def _price(value: object | None, field: str) -> Decimal:
         price = Decimal(text)
     except InvalidOperation as error:
         raise QuoteNormalizationError(f"Invalid {field}: {text}") from error
-    if price < 0:
-        raise QuoteNormalizationError(f"Negative {field}: {text}")
+    if not price.is_finite() or price < 0:
+        raise QuoteNormalizationError(f"Invalid {field}: {text}")
+    if field == "close price" and price == 0:
+        raise SuspendedSecurityError("Security has no positive closing price")
     return price
 
 

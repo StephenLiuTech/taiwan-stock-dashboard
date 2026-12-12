@@ -165,8 +165,12 @@ def _ordered_holdings(
     )
 
 
-def _contributor_text(positions: tuple[DailyEmailPosition, ...]) -> list[str]:
-    lines = ["Rank | Market | Symbol | Name | Quote Date | Today's P/L | Today's P/L %"]
+def _contributor_text(
+    positions: tuple[DailyEmailPosition, ...], pnl_label: str
+) -> list[str]:
+    lines = [
+        f"Rank | Market | Symbol | Name | Quote Date | {pnl_label} | {pnl_label} %"
+    ]
     lines.extend(
         " | ".join(
             (
@@ -1256,13 +1260,34 @@ class DailyEmailReportRenderer:
         remaining_sections = replace(report.sections, transactions=None)
         contributors = _ranked_contributors(report.positions)
         ordered_holdings = _ordered_holdings(report.positions)
+        market_warning = report.market_data_warning
+        pnl_label = "Valuation-day P/L" if market_warning else "Today's P/L"
+        quote_dates = []
+        if market_warning:
+            quote_dates = sorted(
+                {
+                    f"{item.market.value} {item.symbol}: {item.quote_date or 'N/A'}"
+                    + (f" (FX {item.fx_rate_date})" if item.fx_rate_date else "")
+                    for item in report.positions
+                    if item.close_price is not None
+                }
+            )
+        market_notices = [market_warning, *quote_dates] if market_warning else []
+        market_notice_html = (
+            "<p><strong>Market data warning</strong><br>"
+            + "<br>".join(escape(notice) for notice in market_notices)
+            + "</p>"
+            if market_notices
+            else ""
+        )
         text_lines = [
             "PAMS Daily Portfolio Report",
             f"Report date: {report.report_date}",
             f"Verified market source date: {report.verified_source_date or 'N/A'}",
             "",
+            *market_notices,
             "Portfolio Summary",
-            "Today's P/L",
+            pnl_label,
             f"Amount: {_money(report.daily_profit_loss, signed=True)}",
             (
                 "Percentage: "
@@ -1282,7 +1307,7 @@ class DailyEmailReportRenderer:
             *(transaction_text.splitlines() if transaction_text else ()),
             *(("",) if transaction_text else ()),
             "Today's Contributors",
-            *_contributor_text(report.positions),
+            *_contributor_text(report.positions, pnl_label),
             "",
             "Holdings",
             (
@@ -1526,12 +1551,12 @@ class DailyEmailReportRenderer:
         summary_cards = (
             "<tr>"
             + _summary_card(
-                "Today's P/L",
+                pnl_label,
                 _money(report.daily_profit_loss, signed=True),
                 color=_tone(report.daily_profit_loss),
             )
             + _summary_card(
-                "Today's P/L %",
+                f"{pnl_label} %",
                 _percent(report.daily_profit_loss_percentage, signed=True),
                 color=_tone(report.daily_profit_loss),
             )
@@ -1593,6 +1618,7 @@ class DailyEmailReportRenderer:
 <p style="margin-top:0;color:#4b5563"><strong>Report date:</strong>
 {report.report_date}<br><strong>Verified market source date:</strong>
 {report.verified_source_date or "N/A"}</p>
+{market_notice_html}
 <h2 style="font-size:18px">Portfolio Summary</h2>
 <table role="presentation" class="pams-portfolio-summary" width="100%" style="border-collapse:collapse;width:100%;table-layout:fixed;margin-bottom:24px">
 {summary_cards}</table>
@@ -1603,9 +1629,9 @@ class DailyEmailReportRenderer:
 {transaction_html}
 <h2 style="font-size:18px;margin-top:24px">Today's Contributors</h2>
 <table class="pams-canonical-report-table" width="100%" style="border-collapse:collapse;width:100%;table-layout:auto">
-<thead><tr>{headers((("Rank", "5%", "right"), ("Market", "8%", "left"), ("Symbol", "9%", "left"), ("Name", "38%", "left"), ("Quote Date", "12%", "left"), ("Today's P/L", "15%", "right"), ("Today's P/L %", "13%", "right")), font_size="14px")}</tr></thead>
+<thead><tr>{headers((("Rank", "5%", "right"), ("Market", "8%", "left"), ("Symbol", "9%", "left"), ("Name", "38%", "left"), ("Quote Date", "12%", "left"), (pnl_label, "15%", "right"), (f"{pnl_label} %", "13%", "right")), font_size="14px")}</tr></thead>
 <tbody>{contributor_rows}</tbody></table>
-<p style="font-size:12px;line-height:1.5;margin:10px 0 24px;color:{NEUTRAL_COLOR}">Ranked by Today's P/L from highest to lowest.</p>
+<p style="font-size:12px;line-height:1.5;margin:10px 0 24px;color:{NEUTRAL_COLOR}">Ranked by {pnl_label} from highest to lowest.</p>
 <h2 style="font-size:18px;margin-top:24px">Holdings</h2>
 <table class="pams-canonical-report-table pams-holdings-table" width="100%" style="border-collapse:collapse;width:100%;max-width:100%;table-layout:auto">
 <thead><tr>{headers((("Market", "6%", "left"), ("Symbol", "7%", "left"), ("Name", None, "left"), ("Currency", "7%", "left"), ("Quantity", "7%", "right"), ("Average Cost", "9%", "right"), ("Close", "7%", "right"), ("Quote Date", "9%", "right"), ("FX", "6%", "right"), ("Unrealized P/L", "9%", "right"), ("Return %", "6%", "right"), ("Market Value", "9%", "right")), font_size="13px")}</tr></thead>
