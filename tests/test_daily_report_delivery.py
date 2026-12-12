@@ -669,6 +669,11 @@ def test_one_transient_source_reports_today_with_previous_market_date(
     assert result.report_date == date(2026, 7, 23)
     assert "Report date: 2026-07-23" in transport.messages[0].plain_text
     assert "Verified market source date: 2026-07-22" in transport.messages[0].plain_text
+    assert (
+        "Using complete persisted valuation from 2026-07-22"
+        in transport.messages[0].plain_text
+    )
+    assert "Market data warning" in transport.messages[0].html
 
 
 def test_both_transient_sources_use_complete_persisted_snapshot() -> None:
@@ -2328,3 +2333,54 @@ def test_calendar_uses_report_year_when_year_end_valuation_is_reused() -> None:
 
     case._section_builder = SimpleNamespace(execute=build_sections)
     case._build_report(valuation, valuation.snapshot_date, accounting_date)
+
+
+@pytest.mark.parametrize("mail_fails", [True, False])
+def test_failure_notice_claim_is_separate_and_never_retried(mail_fails: bool) -> None:
+    class FailingUpdate:
+        def execute(self, *_args: object, **_kwargs: object) -> object:
+            raise _temporary_calendar_failure(twse_date=date(2026, 7, 23))
+
+    class Mail:
+        def __init__(self) -> None:
+            self.messages: list[EmailEnvelope] = []
+
+        def send(self, envelope: EmailEnvelope) -> None:
+            self.messages.append(envelope)
+            if mail_fails:
+                raise TimeoutError("ambiguous delivery")
+
+    with sqlite3.connect(":memory:") as connection:
+        initialize_schema(connection)
+        transport = Mail()
+        case = SendDailyReportUseCase(
+            FailingUpdate(),
+            SnapshotStub(None),
+            PositionStub(),
+            HoldingStub(),
+            SQLiteReportDeliveryRepository(connection),
+            DailyEmailReportRenderer(),
+            transport,
+            "sender@example.com",
+            "recipient@example.com",
+            today=lambda: date(2026, 7, 23),
+            notify_failures=True,
+        )
+        for dry_run in (True, False, False):
+            with pytest.raises(DailyReportSnapshotMissingError):
+                case.execute(dry_run=dry_run)
+        assert len(transport.messages) == 1
+        assert transport.messages[0].subject == "PAMS Daily Report failed - 2026-07-23"
+        assert connection.execute(
+            "SELECT report_type, status FROM report_deliveries"
+        ).fetchall() == [
+            ("daily_portfolio:failure-notice", "SENDING" if mail_fails else "SENT")
+        ]
+        assert (
+            connection.execute("SELECT count(*) FROM daily_snapshots").fetchone()[0]
+            == 0
+        )
+        assert (
+            connection.execute("SELECT count(*) FROM position_snapshots").fetchone()[0]
+            == 0
+        )

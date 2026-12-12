@@ -21,6 +21,7 @@ from domain import (
 )
 from market_calendar import MarketCalendarUnavailableError
 from market_data import ProviderDataError
+from market_data.exceptions import TemporaryProviderUnavailableError
 from pams.application.annual_pnl import AnnualPnlUseCase
 from pams.application.bootstrap_import import resolve_security_name
 from pams.application.dto import UpdateMode
@@ -29,6 +30,7 @@ from pams.application.update_portfolio import UpdatePortfolioUseCase
 from repositories import (
     AnnualPnlSnapshotRepository,
     HoldingRepository,
+    LiabilityRepository,
     PositionSnapshotRepository,
     SnapshotRepository,
     StockNetEquityHistoryRepository,
@@ -144,6 +146,7 @@ class DailyEmailReport:
     annual_performance: DailyEmailAnnualPerformance | None = None
     annual_warning: str | None = None
     net_equity_history: tuple[StockNetEquityHistoryPoint, ...] = ()
+    market_data_warning: str | None = None
 
 
 @dataclass(frozen=True)
@@ -247,6 +250,8 @@ class SendDailyReportUseCase:
         stock_net_equity_history: StockNetEquityHistoryRepository | None = None,
         is_non_trading_day: Callable[[date], bool] | None = None,
         dividend_events: DividendEventRefresher | None = None,
+        notify_failures: bool = False,
+        liabilities: LiabilityRepository | None = None,
     ) -> None:
         self._update_portfolio = update_portfolio
         self._snapshots = snapshots
@@ -265,6 +270,8 @@ class SendDailyReportUseCase:
         self._stock_net_equity_history = stock_net_equity_history
         self._is_non_trading_day = is_non_trading_day
         self._dividend_events = dividend_events
+        self._notify_failures = notify_failures
+        self._liabilities = liabilities
 
     def _is_expected_market_closure(self, value: date) -> bool:
         """Classify an absent date without fabricating a historical observation."""
@@ -284,6 +291,40 @@ class SendDailyReportUseCase:
         force: bool = False,
     ) -> DailyReportSendResult:
         """Perform one automatic or explicit-date delivery workflow."""
+        try:
+            return self._execute(requested_date, dry_run=dry_run, force=force)
+        except Exception:
+            if self._notify_failures and not dry_run:
+                self._notify_failure(requested_date or self._today())
+            raise
+
+    def _notify_failure(self, report_date: date) -> None:
+        notice_type = f"{REPORT_TYPE}:failure-notice"
+        try:
+            if not self._deliveries.claim(notice_type, report_date, self._recipient):
+                return
+            message = f"The PAMS Daily Report for {report_date} failed. Check the local report log."
+            self._transport.send(
+                EmailEnvelope(
+                    self._sender,
+                    self._recipient,
+                    f"PAMS Daily Report failed - {report_date}",
+                    message,
+                    f"<p>{message}</p>",
+                )
+            )
+            self._deliveries.mark_sent(
+                notice_type, report_date, self._recipient, datetime.now(UTC)
+            )
+        except Exception as error:
+            # Retain the claim after an uncertain transport response.
+            _LOGGER.warning(
+                "Daily report failure notice unavailable: %s", type(error).__name__
+            )
+
+    def _execute(
+        self, requested_date: date | None, *, dry_run: bool, force: bool
+    ) -> DailyReportSendResult:
         accounting_limit = requested_date or self._today()
         # Force without an explicit date also targets today's accounting day.
         if force and requested_date is None and self._annual_pnl is not None:
@@ -293,6 +334,7 @@ class SendDailyReportUseCase:
             if force and not dry_run and self._annual_pnl is not None
             else {}
         )
+        market_warning = None
         if requested_date is None:
             today = accounting_limit
             latest = self._snapshots.get_latest()
@@ -330,26 +372,33 @@ class SendDailyReportUseCase:
                         if snapshot is not None
                         else resolved_date
                     )
-                except MarketCalendarUnavailableError as error:
+                except TemporaryProviderUnavailableError as error:
                     snapshot = self._safe_persisted_fallback(today)
-                    if snapshot is None:
+                    if snapshot is None or not self._has_safe_cached_valuation(
+                        snapshot
+                    ):
                         raise DailyReportSnapshotMissingError(
-                            "live market availability is temporarily unavailable and "
-                            "no complete persisted portfolio snapshot is available"
+                            "live market data unavailable and no complete persisted portfolio snapshot is available"
                         ) from error
                     verified_source_date = snapshot.snapshot_date
-                    availability = error.availability
-                    _LOGGER.warning(
-                        "Live market availability unavailable; using safe persisted "
-                        "snapshot: report_date=%s twse_date=%s twse_source=%s "
-                        "tpex_date=%s tpex_source=%s fallback_source=%s",
-                        snapshot.snapshot_date,
-                        availability.twse_date,
-                        availability.twse_source,
-                        availability.tpex_date,
-                        availability.tpex_source,
-                        "persisted_daily_snapshot+persisted_position_snapshots",
+                    if isinstance(error, MarketCalendarUnavailableError):
+                        availability = error.availability
+                        sources = ", ".join(
+                            market
+                            for market, value in (
+                                ("TWSE", availability.twse_date),
+                                ("TPEx", availability.tpex_date),
+                            )
+                            if value is None
+                        )
+                    else:
+                        sources = error.provider or "Market data provider"
+                    market_warning = (
+                        f"{sources} unavailable. Using complete persisted valuation "
+                        f"from {snapshot.snapshot_date}. Prices are not refreshed for "
+                        f"{today}."
                     )
+                    _LOGGER.warning("%s", market_warning)
         elif force:
             update = self._update_portfolio.execute(
                 requested_date, dry_run=dry_run, force=True, **rebuild_options
@@ -411,6 +460,7 @@ class SendDailyReportUseCase:
                 accounting_limit,
             ),
             report_date=report_date,
+            market_data_warning=market_warning,
         )
         self._ensure_complete_valuation(snapshot)
         rendered = self._renderer.render(report)
@@ -507,6 +557,28 @@ class SendDailyReportUseCase:
         ):
             return None
         return snapshot
+
+    def _has_safe_cached_valuation(self, snapshot: DailySnapshot) -> bool:
+        if (
+            self._liabilities is not None
+            and sum(
+                (item.principal for item in self._liabilities.list_all()), Decimal("0")
+            )
+            != snapshot.total_liabilities
+        ):
+            return False
+        return all(
+            item.close_price > 0
+            and (item.quote_date is None or item.quote_date <= snapshot.snapshot_date)
+            and (
+                item.fx_rate_date is None or item.fx_rate_date <= snapshot.snapshot_date
+            )
+            and (
+                item.market is not Market.US
+                or (item.quote_date is not None and item.fx_rate_date is not None)
+            )
+            for item in self._positions.list_by_date(snapshot.snapshot_date)
+        )
 
     def _is_complete_snapshot(self, snapshot: DailySnapshot) -> bool:
         active_holdings = {

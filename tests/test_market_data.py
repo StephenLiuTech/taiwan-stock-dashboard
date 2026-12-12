@@ -127,10 +127,13 @@ def test_normalizer_parses_official_roc_trade_date() -> None:
     )
 
 
-def test_normalizer_rejects_missing_close() -> None:
-    with pytest.raises(SuspendedSecurityError, match="no closing trade"):
+@pytest.mark.parametrize("close", ["--", "0"])
+def test_normalizer_rejects_missing_or_zero_close(close: str) -> None:
+    with pytest.raises(
+        SuspendedSecurityError, match="no (closing trade|positive closing price)"
+    ):
         QuoteNormalizer().normalize(
-            {"Code": "2330", "ClosingPrice": "--"},
+            {"Code": "2330", "ClosingPrice": close},
             Market.TWSE,
             date(2026, 7, 22),
             "test",

@@ -449,6 +449,8 @@ def compose_daily_report(
             annual_snapshots=context.repositories.annual_pnl_snapshots,
             stock_net_equity_history=(context.repositories.stock_net_equity_history),
             dividend_events=context.dividend_events,
+            notify_failures=settings.email_transport == "resend",
+            liabilities=context.repositories.liabilities,
         )
         yield replace(context, send_daily_report=use_case)
 

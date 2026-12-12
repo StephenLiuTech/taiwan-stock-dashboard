@@ -156,13 +156,38 @@ def test_http_403_is_not_retried() -> None:
     assert opener.calls == 1
 
 
-def test_complete_malformed_json_is_not_retried() -> None:
-    opener = SequenceOpener(Response(b'{"date":'), document_response())
+@pytest.mark.parametrize("body", [b'{"date":', b"<html>temporarily unavailable</html>"])
+def test_invalid_json_is_retried(body: bytes) -> None:
+    opener = SequenceOpener(Response(body), document_response())
+    assert transport(opener).get_document("https://example.test/data") == {
+        "date": "20260727"
+    }
+    assert opener.calls == 2
 
-    with pytest.raises(ProviderDataError, match="invalid JSON"):
+
+def test_repeated_invalid_json_is_typed_after_bounded_attempts() -> None:
+    opener = SequenceOpener(*(Response(b"") for _ in range(4)))
+    with pytest.raises(TemporaryProviderUnavailableError, match="invalid JSON after 4"):
         transport(opener).get_document("https://example.test/data")
+    assert opener.calls == 4
 
+
+def test_valid_json_with_wrong_schema_is_permanent() -> None:
+    opener = SequenceOpener(Response(b"[]"), document_response())
+    with pytest.raises(ProviderDataError, match="must be an object") as error:
+        transport(opener).get_document("https://example.test/data")
+    assert not isinstance(error.value, TemporaryProviderUnavailableError)
     assert opener.calls == 1
+
+
+@pytest.mark.parametrize("status", [429, 501, 599])
+def test_http_retry_range(status: int) -> None:
+    opener = SequenceOpener(
+        HTTPError("https://example.test", status, "retry", {}, None),
+        document_response(),
+    )
+    transport(opener).get_document("https://example.test/data")
+    assert opener.calls == 2
 
 
 def test_attempt_count_is_bounded() -> None:
